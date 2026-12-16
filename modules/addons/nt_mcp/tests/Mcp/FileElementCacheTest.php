@@ -337,7 +337,7 @@ final class FileElementCacheTest extends TestCase
     public function decode_accepts_exactly_the_discovery_graph(): void
     {
         $this->assertSame(
-            [\Mcp\Capability\Discovery\DiscoveryState::class, \Mcp\Capability\Registry\ToolReference::class, \Mcp\Schema\Tool::class, \stdClass::class],
+            [\Mcp\Capability\Discovery\DiscoveryState::class, \Mcp\Capability\Registry\ToolReference::class, \Mcp\Schema\Tool::class, \Mcp\Schema\ToolAnnotations::class, \stdClass::class],
             FileElementCache::ALLOWED_CLASSES
         );
         $this->assertNull(FileElementCache::decode('a:1:{s:1:"k";a:2:{i:0;O:8:"stdClass":0:{}i:1;s:1:"x";}}'));
@@ -356,7 +356,7 @@ final class FileElementCacheTest extends TestCase
         );
         $src = realpath(__DIR__ . '/../../src');
         $fresh = $discoverer->discover($src, ['Tools'], []);
-        $this->assertCount(93, $fresh->getTools());
+        $this->assertCount(94, $fresh->getTools());
         $this->assertFileExists($this->cacheFile);
 
         // Processo novo: relê do arquivo pela fronteira endurecida.
@@ -371,7 +371,9 @@ final class FileElementCacheTest extends TestCase
             $logger
         );
         $cached = $second->discover($src, ['Tools'], []);
-        $this->assertCount(93, $cached->getTools());
+        $this->assertCount(94, $cached->getTools());
+        // Regressão 2.9.2: Tool::$annotations precisa sobreviver à releitura (allowlist de unserialize).
+        $this->assertTrue($cached->getTools()['whmcs_ops_summary']->tool->annotations?->readOnlyHint);
     }
 
     #[Test]

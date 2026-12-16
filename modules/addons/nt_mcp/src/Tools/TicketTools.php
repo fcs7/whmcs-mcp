@@ -11,7 +11,7 @@ use Mcp\Capability\Attribute\Schema;
 class TicketTools
 {
     /** Marcadores (lowercase) de tickets de amostra/teste — só valem para tickets guest (userid=0). */
-    private const SAMPLE_MARKERS = ['this is a sample ticket', 'prestus'];
+    public const SAMPLE_MARKERS = ['this is a sample ticket', 'prestus'];
 
     public function __construct(private readonly LocalApiClient $api) {}
 

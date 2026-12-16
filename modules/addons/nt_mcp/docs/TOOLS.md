@@ -1,4 +1,4 @@
-# Catálogo de Tools — NT MCP (93 tools)
+# Catálogo de Tools — NT MCP (94 tools)
 
 > Atualizado em 2026-09-18. Fonte de verdade: atributos `#[McpTool(...)]` em
 > `src/Tools/*.php`; gates LocalAPI em `src/Whmcs/LocalApiClient.php`, gates das
@@ -7,7 +7,7 @@
 > `EmailTemplateRepository.php`).
 > Contagem verificada: `grep -oh "name: '[a-z_0-9]*'" src/Tools/*.php | sort -u | wc -l` = **85**.
 
-Este documento lista **todas as 93 tools** uma a uma, com o comando WHMCS que
+Este documento lista **todas as 94 tools** uma a uma, com o comando WHMCS que
 cada uma invoca (ou a integração direta usada por CRM e NT Chips), a classe do gate de segurança (WO-2),
 se está **ligada por padrão**, e o **nível de risco** — para avaliar a necessidade de cada
 tool e decidir cortes.
@@ -141,6 +141,12 @@ Legenda de risco:
 | # | Tool | Comando | Gate | Default | Risco | Descrição |
 |---|------|---------|------|---------|-------|-----------|
 | 50 | `whmcs_list_services` | GetClientsProducts | READ | on | 🟢 | Lista serviços de um cliente |
+
+## DashboardTools (1) — READ 🟢, agregada para painéis
+
+| # | Tool | Comando | Gate | Default | Risco | Descrição |
+|---|------|---------|------|---------|-------|-----------|
+| 94 | `whmcs_ops_summary` | GetOrders + GetTicketCounts + GetSupportDepartments + GetTickets (Open, Customer-Reply) | READ | on | 🟢 | Resumo de operação em 1 chamada: pedidos pendentes (total, mais antigos, idade, atraso > `late_days`), tickets (ativos, aguardando, por status) e tickets aguardando resposta. Projeção fechada: sem PII de cliente e sem valores. Declara `readOnlyHint=true` (o widget do iPhone a executa em segundo plano) |
 
 ## SupportInfoTools (3) — todas READ 🟢
 
@@ -354,12 +360,12 @@ Guia rápido para evitar confundir IDs:
 
 | Gate | Qtde | Default | Tools |
 |------|------|---------|-------|
-| READ | 53 | on | consultas LocalAPI/NT Chips/Tradução — sem risco |
+| READ | 54 | on | consultas LocalAPI/NT Chips/Tradução — sem risco |
 | WRITE | 33 | ⛔ **off** | administrativas reversíveis — opt-in via `nt_mcp_enable_write=1` |
 | DESTRUCTIVE | 2 | ⛔ off | cancel_order, delete_quote (exigem confirm=true) |
 | FINANCIAL | 1 | ⛔ off | convert_quote_to_invoice (não idempotente) |
 | CRM-READ | 4 | on | leituras do CRM mgCRM2 (MgCrmRepository) |
-| **Total** | **93** | | |
+| **Total** | **94** | | |
 
 > **Nota:** COMMS é um gate ortogonal acionado por `notify_client=true`; não acrescenta
 > tools à contagem. AddClient, OpenTicket e AddTicketReply continuam em suas classes base.
