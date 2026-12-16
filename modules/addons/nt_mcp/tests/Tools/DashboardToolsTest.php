@@ -140,6 +140,156 @@ class DashboardToolsTest extends TestCase
             'valor por extenso e telefone sem DDD; nome NÃO é mascarável, por isso o assunto é opt-in');
     }
 
+    private function ordersCalls(): int
+    {
+        return count(array_filter($this->calls, static fn ($c) => $c[0] === 'GetOrders'));
+    }
+
+    public function test_downstream_exception_in_departments_keeps_summary_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetSupportDepartments'] = static function (): never {
+            throw new \RuntimeException('db gone Ana a@x.test');
+        };
+        $json = $this->makeTools($r)->opsSummary();
+        $out = json_decode($json, true);
+
+        $this->assertSame('partial', $out['result']);
+        $this->assertTrue($out['orders']['available']);
+        $this->assertTrue($out['tickets']['available']);
+        $this->assertTrue($out['tickets']['awaiting_available']);
+        $this->assertContains('departments', array_column($out['errors'], 'section'));
+        $this->assertStringNotContainsString('db gone', $json);
+        $this->assertStringNotContainsString('a@x.test', $json);
+    }
+
+    public function test_downstream_exception_in_orders_keeps_tickets(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static function (): never {
+            throw new \RuntimeException('boom');
+        };
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertFalse($out['orders']['available']);
+        $this->assertTrue($out['tickets']['available']);
+        $this->assertSame('partial', $out['result']);
+        $this->assertContains('orders', array_column($out['errors'], 'section'));
+    }
+
+    public function test_authorization_exception_still_propagates(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static function (): never {
+            throw new \NtMcp\Whmcs\AuthorizationException('negado');
+        };
+        $this->expectException(\NtMcp\Whmcs\AuthorizationException::class);
+        $this->makeTools($r)->opsSummary();
+    }
+
+    public function test_departments_error_response_is_reported(): void
+    {
+        $r = $this->responses();
+        $r['GetSupportDepartments'] = ['result' => 'error', 'message' => 'x'];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame('partial', $out['result']);
+        $this->assertContains('departments', array_column($out['errors'], 'section'));
+        $this->assertSame([12, 10], array_column($out['tickets']['awaiting'], 'id'));
+        $this->assertSame('', $out['tickets']['awaiting'][1]['department']);
+    }
+
+    public function test_orders_without_totalresults_keep_paginating_and_flag_cap(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static fn (array $p) => ['result' => 'success',
+            'orders' => ['order' => array_map(static fn ($i) => ['id' => $p['limitstart'] + $i + 1, 'date' => '2026-12-15 10:00:00'], range(0, 99))]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame(5, $this->ordersCalls());
+        $this->assertSame(500, $out['orders']['pending_total']);
+        $this->assertTrue($out['orders']['late_count_partial']);
+    }
+
+    public function test_orders_without_totalresults_stop_on_short_page(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static fn (array $p) => ['result' => 'success',
+            'orders' => ['order' => array_map(static fn ($i) => ['id' => $p['limitstart'] + $i + 1, 'date' => '2026-12-15 10:00:00'], range(0, $p['limitstart'] === 0 ? 99 : 49))]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame(2, $this->ordersCalls());
+        $this->assertSame(150, $out['orders']['pending_total']);
+        $this->assertFalse($out['orders']['late_count_partial']);
+    }
+
+    public function test_duplicate_orders_across_pages_are_counted_once(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static function (array $p) {
+            $ids = $p['limitstart'] === 0 ? range(200, 101) : range(101, 2);
+            return ['result' => 'success', 'totalresults' => 199,
+                'orders' => ['order' => array_map(static fn ($id) => ['id' => $id, 'date' => '2026-11-01 10:00:00'], $ids)]];
+        };
+        $out = json_decode($this->makeTools($r)->opsSummary(orders_limit: 25), true);
+
+        $this->assertSame(199, $out['orders']['pending_total']);
+        $this->assertSame(199, $out['orders']['late_count']);
+        $this->assertFalse($out['orders']['late_count_partial']);
+        $ids = array_column($out['orders']['items'], 'id');
+        $this->assertSame($ids, array_values(array_unique($ids)));
+    }
+
+    public function test_repeated_ticket_pages_flag_queue_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open'] = static fn (array $p) => ['result' => 'success', 'totalresults' => 200,
+            'tickets' => ['ticket' => array_map(static fn ($i) => ['id' => 100 + $i, 'userid' => 5, 'lastreply' => '2026-12-16 10:00:00'], range(1, 100))]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertTrue($out['tickets']['awaiting_partial']);
+        $this->assertSame(101, $out['tickets']['awaiting_listed_total'], '100 do Open + 1 do Customer-Reply');
+    }
+
+    public function test_unknown_order_dates_are_counted_in_late_unknown(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'success', 'totalresults' => 2, 'orders' => ['order' => [
+            ['id' => 1, 'date' => '0000-00-00 00:00:00'],
+            ['id' => 2, 'date' => '2026-11-01 10:00:00'],
+        ]]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame(1, $out['orders']['late_unknown']);
+        $this->assertSame(1, $out['orders']['late_count']);
+    }
+
+    public function test_empty_lastreply_falls_back_to_ticket_date(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open']['tickets']['ticket'] = [
+            ['id' => 20, 'tid' => 'A', 'userid' => 5, 'lastreply' => '', 'date' => '2026-01-10 10:00:00'],
+            ['id' => 21, 'tid' => 'B', 'userid' => 5, 'lastreply' => '2026-12-01 10:00:00'],
+        ];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame(20, $out['tickets']['awaiting'][0]['id']);
+        $this->assertSame('2026-01-10 10:00:00', $out['tickets']['awaiting'][0]['last_reply']);
+    }
+
+    public function test_subject_mask_covers_spaced_documents_and_unicode_email(): void
+    {
+        $mask = function (string $subject): string {
+            $r = $this->responses();
+            $r['GetTickets:Open']['tickets']['ticket'][0]['subject'] = $subject;
+            return json_decode($this->makeTools($r)->opsSummary(include_subject: true), true)['tickets']['awaiting'][1]['subject'];
+        };
+
+        $this->assertStringContainsString('[CPF]', $mask('CPF 123 456 789 09'));
+        $this->assertStringContainsString('[CNPJ]', $mask('CNPJ 12 345 678/0001-90'));
+        $this->assertSame('[e-mail]', $mask('joao@domínio.com.br'));
+    }
+
     public function test_failed_section_does_not_drop_the_others(): void
     {
         $r = $this->responses();

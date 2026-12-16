@@ -2,6 +2,7 @@
 // src/Tools/DashboardTools.php
 namespace NtMcp\Tools;
 
+use NtMcp\Whmcs\DownstreamFailureException;
 use NtMcp\Whmcs\LocalApiClient;
 use NtMcp\Whmcs\ToolJson;
 use Mcp\Capability\Attribute\McpTool;
@@ -33,15 +34,17 @@ class DashboardTools
 
     /**
      * Assunto é texto livre do cliente e só sai com include_subject=true.
-     * Mesmo assim passa por esta máscara (ordem importa: cartão e documento
-     * antes de telefone, que é mais genérico). Nome de pessoa NÃO é
-     * mascarável por regex — por isso o assunto é opt-in, não o padrão.
+     * Passa por esta máscara de MELHOR ESFORÇO (ordem importa: cartão e documento
+     * antes de telefone, que é mais genérico): texto livre pode conter PII não
+     * mascarada e nome de pessoa NÃO é mascarável por regex — por isso o assunto
+     * é opt-in. É o mesmo assunto que whmcs_list_tickets (fields=lite) já devolve
+     * cru ao mesmo token.
      */
     private const SUBJECT_MASKS = [
-        '/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u' => '[e-mail]',
+        '/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/u' => '[e-mail]',
         '/\b\d(?:[ .-]?\d){12,18}\b/u' => '[número]',
-        '/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/u' => '[CNPJ]',
-        '/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/u' => '[CPF]',
+        '/\b\d{2}[ .]?\d{3}[ .]?\d{3}[ \/]?\d{4}[ -]?\d{2}\b/u' => '[CNPJ]',
+        '/\b\d{3}[ .]?\d{3}[ .]?\d{3}[ -]?\d{2}\b/u' => '[CPF]',
         '/(?:R\$|US\$|\$|€)\s?\d[\d.,]*/u' => '[valor]',
         '/\b\d[\d.]*(?:,\d{1,2})?\s?(?:reais|real|conto|contos|pila|mil)\b/iu' => '[valor]',
         '/\b\d[\d.]*,\d{2}\b/u' => '[valor]',
@@ -58,7 +61,7 @@ class DashboardTools
 
     #[McpTool(
         name: 'whmcs_ops_summary',
-        description: 'Resumo de operação para painéis somente leitura, numa única chamada. Pedidos pendentes: total, atrasados contados sobre todos os pendentes (até 500), os mais antigos com produto e idade. Tickets: contagens do GetTicketCounts (ativos, aguardando resposta, por status) e a fila Open + Customer-Reply ordenada por espera sobre até 300 de cada status, com número, status, prioridade, departamento e idade. Sem identidade de cliente e sem valores. O assunto (texto livre do cliente) só sai com include_subject=true, mascarado para e-mail, documento, telefone e valores, mas nomes de pessoas NÃO são mascarados. Cada seção traz available; falha de uma não derruba a outra (result=partial).',
+        description: 'Resumo de operação para painéis somente leitura, numa única chamada. Pedidos pendentes: total, atrasados contados sobre todos os pendentes (até 500), os mais antigos com produto e idade; late_unknown conta pendentes sem data válida. Tickets: contagens do GetTicketCounts (ativos, aguardando resposta, por status) e a fila Open + Customer-Reply ordenada por espera sobre até 300 de cada status, com número, status, prioridade, departamento e idade. Sem identidade de cliente e sem valores. O assunto (texto livre do cliente) só sai com include_subject=true, com máscara de MELHOR ESFORÇO para e-mail, CPF/CNPJ, telefone e valores em formatos comuns; pode conter dados pessoais (nomes nunca são mascarados). Cada seção traz available; falha de uma não derruba a outra (result=partial).',
         annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false),
     )]
     public function opsSummary(
@@ -86,29 +89,51 @@ class DashboardTools
         ]);
     }
 
+    /**
+     * Leitura que transforma falha downstream não classificada em resposta de erro,
+     * para que uma seção não derrube as outras. AuthorizationException (gate) NÃO é
+     * capturada: negação de acesso continua subindo para o cliente.
+     */
+    private function read(string $command, array $params): array
+    {
+        try {
+            return $this->api->call($command, $params);
+        } catch (DownstreamFailureException $e) {
+            return ['result' => 'error', 'message' => $e->getMessage()];
+        }
+    }
+
     /** @param list<array{section: string, code: string, message: string}> $errors */
     private function ordersSection(int $limit, int $lateDays, \DateTimeImmutable $now, array &$errors): array
     {
         // Todas as páginas de pendentes (até o teto): a ordem de GetOrders não é
         // garantida e o atraso tem de ser contado sobre o conjunto, não sobre a amostra.
-        $all = [];
+        $byId = [];
         $total = 0;
+        $complete = false;
         for ($page = 0; $page < self::ORDERS_MAX_PAGES; $page++) {
-            $resp = $this->api->call('GetOrders', ['status' => 'Pending', 'limitnum' => self::ORDERS_PAGE, 'limitstart' => $page * self::ORDERS_PAGE]);
+            $resp = $this->read('GetOrders', ['status' => 'Pending', 'limitnum' => self::ORDERS_PAGE, 'limitstart' => $page * self::ORDERS_PAGE]);
             if (self::isError($resp)) {
                 $errors[] = self::err('orders', $resp);
                 return ['available' => false];
             }
             $total = max($total, (int) ($resp['totalresults'] ?? 0));
             $rows = self::rows($resp, 'orders', 'order');
-            array_push($all, ...$rows);
-            if (count($rows) < self::ORDERS_PAGE || count($all) >= $total) {
+            foreach ($rows as $o) {
+                $id = (int) ($o['id'] ?? 0);
+                if ($id > 0 && !isset($byId[$id])) {
+                    $byId[$id] = $o;
+                }
+            }
+            // totalresults ausente é DESCONHECIDO (0), não "zero pedidos".
+            if (count($rows) < self::ORDERS_PAGE || ($total > 0 && count($byId) >= $total)) {
+                $complete = true;
                 break;
             }
         }
 
         $items = [];
-        foreach ($all as $o) {
+        foreach (array_values($byId) as $o) {
             $line = self::rows($o, 'lineitems', 'lineitem')[0] ?? [];
             $date = self::parse((string) ($o['date'] ?? ''), $now);
             $age = self::ageDays($date, $now);
@@ -129,8 +154,9 @@ class DashboardTools
             'pending_total' => $total,
             'late_days' => $lateDays,
             'late_count' => count(array_filter($items, static fn (array $o): bool => $o['late'])),
-            // true se havia mais pendentes que o teto lido: late_count é então um mínimo.
-            'late_count_partial' => count($items) < $total,
+            'late_unknown' => count(array_filter($items, static fn (array $o): bool => $o['age_days'] === null)),
+            // true se o teto foi atingido sem confirmar o fim ou se faltam pendentes: late_count é então um mínimo.
+            'late_count_partial' => !$complete || count($items) < $total,
             'items' => array_slice($items, 0, $limit),
         ];
     }
@@ -138,7 +164,7 @@ class DashboardTools
     /** @param list<array{section: string, code: string, message: string}> $errors */
     private function ticketsSection(int $limit, bool $withSubject, \DateTimeImmutable $now, array &$errors): array
     {
-        $counts = $this->api->call('GetTicketCounts', ['includeCountsByStatus' => true]);
+        $counts = $this->read('GetTicketCounts', ['includeCountsByStatus' => true]);
         $out = ['available' => !self::isError($counts)];
         if ($out['available']) {
             $status = is_array($counts['status'] ?? null) ? $counts['status'] : [];
@@ -168,20 +194,24 @@ class DashboardTools
         $samples = 0;
         $partial = false;
         foreach (self::AWAITING_STATUSES as $st) {
-            $got = 0;
+            $statusIds = [];
             $total = 0;
+            $complete = false;
             for ($page = 0; $page < self::TICKETS_MAX_PAGES; $page++) {
-                $resp = $this->api->call('GetTickets', ['status' => $st, 'limitnum' => self::TICKETS_PAGE, 'limitstart' => $page * self::TICKETS_PAGE]);
+                $resp = $this->read('GetTickets', ['status' => $st, 'limitnum' => self::TICKETS_PAGE, 'limitstart' => $page * self::TICKETS_PAGE]);
                 if (self::isError($resp)) {
                     $errors[] = self::err('tickets_awaiting', $resp);
                     return $out + ['awaiting_available' => false];
                 }
                 $total = max($total, (int) ($resp['totalresults'] ?? 0));
                 $rows = self::rows($resp, 'tickets', 'ticket');
-                $got += count($rows);
                 foreach ($rows as $t) {
                     $id = (int) ($t['id'] ?? 0);
-                    if ($id <= 0 || isset($seen[$id])) {
+                    if ($id <= 0) {
+                        continue;
+                    }
+                    $statusIds[$id] = true;
+                    if (isset($seen[$id])) {
                         continue;
                     }
                     $seen[$id] = true;
@@ -189,17 +219,18 @@ class DashboardTools
                         $samples++;
                         continue;
                     }
-                    $tickets[] = $t + ['_at' => self::parse((string) ($t['lastreply'] ?? $t['date'] ?? ''), $now)];
+                    $tickets[] = $t + ['_at' => self::parse((string) ($t['lastreply'] ?? ''), $now) ?? self::parse((string) ($t['date'] ?? ''), $now)];
                 }
-                if (count($rows) < self::TICKETS_PAGE || $got >= $total) {
+                if (count($rows) < self::TICKETS_PAGE || ($total > 0 && count($statusIds) >= $total)) {
+                    $complete = true;
                     break;
                 }
             }
-            $partial = $partial || $got < $total;
+            $partial = $partial || !$complete || count($statusIds) < $total;
         }
         // Quem espera há mais tempo primeiro; data inválida vai para o fim.
         usort($tickets, static fn (array $a, array $b): int => [$a['_at'] === null, $a['_at']] <=> [$b['_at'] === null, $b['_at']]);
-        $departments = $this->departmentNames();
+        $departments = $this->departmentNames($errors);
 
         return $out + [
             'awaiting_available' => true,
@@ -232,10 +263,18 @@ class DashboardTools
         ];
     }
 
-    /** @return array<int, string> Departamentos são opcionais: falha aqui não derruba o resumo. */
-    private function departmentNames(): array
+    /**
+     * @param list<array{section: string, code: string, message: string}> $errors
+     * @return array<int, string> Departamentos são opcionais: falha não derruba o resumo,
+     *     mas é reportada em errors[] e o result vira partial.
+     */
+    private function departmentNames(array &$errors): array
     {
-        $resp = $this->api->call('GetSupportDepartments', []);
+        $resp = $this->read('GetSupportDepartments', []);
+        if (self::isError($resp)) {
+            $errors[] = self::err('departments', $resp);
+            return [];
+        }
         $names = [];
         foreach (self::rows($resp, 'departments', 'department') as $d) {
             $id = (int) ($d['id'] ?? 0);
