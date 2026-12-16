@@ -65,9 +65,15 @@ class DashboardToolsTest extends TestCase
         $this->assertSame('Suporte Telecom', $out['tickets']['awaiting'][1]['department']);
         $this->assertSame('', $out['tickets']['awaiting'][0]['department']);
         $this->assertSame(108, $out['tickets']['awaiting'][1]['age_minutes']);
+        $this->assertSame('Ticket #736396 · Suporte Telecom', $out['tickets']['awaiting'][1]['label']);
+        $this->assertArrayNotHasKey('subject', $out['tickets']['awaiting'][1], 'assunto é opt-in');
+        $this->assertSame(['Open', 'Customer-Reply'], $out['tickets']['awaiting_statuses']);
+        $this->assertSame(1, $out['tickets']['samples_excluded']);
+        $this->assertFalse($out['tickets']['awaiting_partial']);
+        $this->assertSame([], $out['errors']);
 
         $json = json_encode($out);
-        foreach (['Fulano', 'f@x.test', 'cliente@x.test', '99.90'] as $pii) {
+        foreach (['Fulano', 'f@x.test', 'cliente@x.test', '99.90', 'EMAIL REJEITADO', 'Fatura'] as $pii) {
             $this->assertStringNotContainsString($pii, $json);
         }
     }
@@ -76,9 +82,10 @@ class DashboardToolsTest extends TestCase
     {
         $out = json_decode($this->makeTools($this->responses())->opsSummary(orders_limit: 1, tickets_limit: 0), true);
 
-        $this->assertSame(['GetOrders', 'GetTicketCounts', 'GetSupportDepartments', 'GetTickets', 'GetTickets'], array_column($this->calls, 0));
+        $this->assertSame(['GetOrders', 'GetTicketCounts', 'GetTickets', 'GetTickets', 'GetSupportDepartments'], array_column($this->calls, 0));
         $this->assertSame(['status' => 'Pending', 'limitnum' => 100, 'limitstart' => 0], $this->calls[0][1]);
-        $this->assertSame(1, $this->calls[3][1]['limitnum']);
+        $this->assertSame(['status' => 'Open', 'limitnum' => 100, 'limitstart' => 0], $this->calls[2][1]);
+        $this->assertCount(1, $out['tickets']['awaiting'], 'tickets_limit 0 vira 1');
         $this->assertCount(1, $out['orders']['items']);
         $this->assertSame(1, $out['orders']['items'][0]['id'], 'o corte mantém o mais antigo');
     }
@@ -119,25 +126,93 @@ class DashboardToolsTest extends TestCase
     {
         $r = $this->responses();
         $r['GetTickets:Open']['tickets']['ticket'][0]['subject'] = 'Cobrança de R$ 1.234,56 para joao.silva@empresa.com.br CPF 123.456.789-09 CNPJ 12.345.678/0001-90 tel (61) 99876-5432 cartão 4111 1111 1111 1111 total 99,90';
-        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+        $out = json_decode($this->makeTools($r)->opsSummary(include_subject: true), true);
         $subject = $out['tickets']['awaiting'][1]['subject'];
 
         foreach (['1.234,56', 'joao.silva', '123.456.789-09', '12.345.678/0001-90', '99876-5432', '4111', '99,90'] as $leak) {
             $this->assertStringNotContainsString($leak, $subject);
         }
         $this->assertSame('Cobrança de [valor] para [e-mail] CPF [CPF] CNPJ [CNPJ] tel [telefone] cartão [número] total [valor]', $subject);
-        $this->assertSame('EMAIL REJEITADO', json_decode($this->makeTools($this->responses())->opsSummary(), true)['tickets']['awaiting'][1]['subject'], 'assunto comum intacto');
+        $this->assertSame('EMAIL REJEITADO', json_decode($this->makeTools($this->responses())->opsSummary(include_subject: true), true)['tickets']['awaiting'][1]['subject'], 'assunto comum intacto');
+
+        $r['GetTickets:Open']['tickets']['ticket'][0]['subject'] = 'Ana Exemplo - 150 reais - 99999-1234 - fixo 3333-4444';
+        $this->assertSame('Ana Exemplo - [valor] - [telefone] - fixo [telefone]', json_decode($this->makeTools($r)->opsSummary(include_subject: true), true)['tickets']['awaiting'][1]['subject'],
+            'valor por extenso e telefone sem DDD; nome NÃO é mascarável, por isso o assunto é opt-in');
     }
 
-    public function test_error_envelope_names_the_section(): void
+    public function test_failed_section_does_not_drop_the_others(): void
     {
         $r = $this->responses();
         $r['GetTicketCounts'] = ['result' => 'error', 'message' => 'boom'];
         $out = json_decode($this->makeTools($r)->opsSummary(), true);
 
-        $this->assertSame('error', $out['result']);
-        $this->assertSame('ticket_counts', $out['section']);
-        $this->assertStringContainsString('GetTicketCounts', $out['message'], 'mensagem já saneada pelo LocalApiClient');
+        $this->assertSame('partial', $out['result']);
+        $this->assertTrue($out['orders']['available']);
+        $this->assertSame(12, $out['orders']['pending_total']);
+        $this->assertFalse($out['tickets']['available']);
+        $this->assertArrayNotHasKey('active', $out['tickets']);
+        $this->assertTrue($out['tickets']['awaiting_available'], 'a fila não depende das contagens');
+        $this->assertSame('ticket_counts', $out['errors'][0]['section']);
+        $this->assertSame('upstream_error', $out['errors'][0]['code']);
+        $this->assertStringContainsString('GetTicketCounts', $out['errors'][0]['message'], 'mensagem já saneada pelo LocalApiClient');
+
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'error', 'message' => 'x'];
+        $r['GetTickets:Open'] = ['result' => 'error', 'message' => 'y'];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+        $this->assertSame('partial', $out['result']);
+        $this->assertSame(['available' => false], $out['orders']);
+        $this->assertTrue($out['tickets']['available']);
+        $this->assertFalse($out['tickets']['awaiting_available']);
+        $this->assertSame(['orders', 'tickets_awaiting'], array_column($out['errors'], 'section'));
+
+        $r['GetTicketCounts'] = ['result' => 'error', 'message' => 'z'];
+        $this->assertSame('error', json_decode($this->makeTools($r)->opsSummary(), true)['result'], 'tudo falhou');
+    }
+
+    public function test_awaiting_queue_is_sorted_globally_across_pages(): void
+    {
+        // 250 Open, API do mais NOVO ao mais antigo: os 2 que esperam há mais tempo estão na 3ª página.
+        $open = [];
+        for ($i = 250; $i >= 1; $i--) {
+            $open[] = ['id' => 1000 + $i, 'tid' => (string) $i, 'userid' => 5, 'status' => 'Open',
+                'lastreply' => $i <= 2 ? sprintf('2026-11-0%d 08:00:00', $i) : '2026-12-16 10:00:00'];
+        }
+        $r = $this->responses();
+        $r['GetTickets:Open'] = static fn (array $p) => ['result' => 'success', 'totalresults' => 250,
+            'tickets' => ['ticket' => array_slice($open, $p['limitstart'], $p['limitnum'])]];
+        $r['GetTickets:Customer-Reply'] = static fn (array $p) => ['result' => 'success', 'totalresults' => 400,
+            'tickets' => ['ticket' => array_map(static fn ($k) => ['id' => 5000 + $p['limitstart'] + $k, 'userid' => 5, 'lastreply' => '2026-12-16 10:30:00'], range(0, 99))]];
+        $out = json_decode($this->makeTools($r)->opsSummary(tickets_limit: 3), true);
+
+        $this->assertSame(['1', '2'], array_slice(array_column($out['tickets']['awaiting'], 'tid'), 0, 2));
+        $this->assertSame(650, $out['tickets']['awaiting_listed_total']);
+        $this->assertTrue($out['tickets']['awaiting_partial'], 'Customer-Reply passou do teto de 300');
+        $this->assertCount(6, array_filter($this->calls, static fn ($c) => $c[0] === 'GetTickets'), '3 páginas de Open + 3 (teto) de Customer-Reply');
+    }
+
+    public function test_invalid_dates_become_null_instead_of_rolling_over(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'success', 'totalresults' => 3, 'orders' => ['order' => [
+            ['id' => 7, 'date' => '2026-02-31 10:00:00'],
+            ['id' => 8, 'date' => '0000-00-00 00:00:00'],
+            ['id' => 9, 'date' => '2026-12-01'],
+        ]]];
+        $r['GetTickets:Open']['tickets']['ticket'][0]['lastreply'] = '2026-13-01 00:00:00';
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+        $byId = array_column($out['orders']['items'], null, 'id');
+
+        $this->assertNull($byId[7]['date']);
+        $this->assertNull($byId[7]['age_days']);
+        $this->assertFalse($byId[7]['late']);
+        $this->assertNull($byId[8]['date']);
+        $this->assertSame(15, $byId[9]['age_days']);
+        $this->assertSame(9, $out['orders']['items'][0]['id'], 'data válida antes das inválidas');
+        $ticket = array_column($out['tickets']['awaiting'], null, 'id')[10];
+        $this->assertNull($ticket['last_reply']);
+        $this->assertNull($ticket['age_minutes']);
+        $this->assertSame(10, end($out['tickets']['awaiting'])['id'], 'data inválida vai para o fim da fila');
     }
 
     public function test_empty_collections_yield_empty_lists(): void

@@ -146,7 +146,7 @@ Legenda de risco:
 
 | # | Tool | Comando | Gate | Default | Risco | Descrição |
 |---|------|---------|------|---------|-------|-----------|
-| 94 | `whmcs_ops_summary` | GetOrders + GetTicketCounts + GetSupportDepartments + GetTickets (Open, Customer-Reply) | READ | on | 🟢 | Resumo de operação em 1 chamada: pedidos pendentes (total, mais antigos, idade, atraso > `late_days`), tickets (ativos, aguardando, por status) e tickets aguardando resposta. Projeção fechada: sem PII de cliente e sem valores. Declara `readOnlyHint=true` (o widget do iPhone a executa em segundo plano) |
+| 94 | `whmcs_ops_summary` | GetOrders + GetTicketCounts + GetSupportDepartments + GetTickets (Open, Customer-Reply) | READ | on | 🟢 | Resumo de operação em 1 chamada: pedidos pendentes (total, atrasados > `late_days` sobre até 500, mais antigos com idade), tickets (ativos, aguardando, por status) e fila Open + Customer-Reply ordenada por espera sobre até 300 por status. Projeção fechada: sem PII de cliente e sem valores; assunto só com `include_subject=true` (mascarado, nomes não). Seções com `available`, `result` success/partial/error e `errors[]`. Declara `readOnlyHint=true` (o widget do iPhone a executa em segundo plano) |
 
 ## SupportInfoTools (3) — todas READ 🟢
 
