@@ -114,6 +114,8 @@ class DashboardTools
         $complete = false;
         // Sem total conhecido, id repetido entre páginas indica paginação deslocada; não dá para provar completude.
         $overlap = false;
+        // Linha sem id válido não entra na contagem, então a seção não pode se dizer completa.
+        $invalid = false;
         for ($page = 0; $page < self::ORDERS_MAX_PAGES; $page++) {
             $resp = $this->read('GetOrders', ['status' => 'Pending', 'limitnum' => self::ORDERS_PAGE, 'limitstart' => $page * self::ORDERS_PAGE]);
             if (self::isError($resp)) {
@@ -129,6 +131,8 @@ class DashboardTools
                     $overlap = true;
                 } elseif ($id > 0) {
                     $byId[$id] = $o;
+                } else {
+                    $invalid = true;
                 }
             }
             // Página só com ids já vistos: paginação inconsistente; encerra como parcial
@@ -173,7 +177,7 @@ class DashboardTools
             'late_count' => count(array_filter($items, static fn (array $o): bool => $o['late'])),
             'late_unknown' => count(array_filter($items, static fn (array $o): bool => $o['age_days'] === null)),
             // true se o teto foi atingido sem confirmar o fim ou se faltam pendentes: late_count é então um mínimo.
-            'late_count_partial' => !$complete || count($items) < $total || ($totalUnknown && $overlap),
+            'late_count_partial' => !$complete || count($items) < $total || ($totalUnknown && $overlap) || $invalid,
             'items' => array_slice($items, 0, $limit),
         ];
     }
@@ -209,6 +213,8 @@ class DashboardTools
         $tickets = [];
         $sampleIds = [];
         $partial = false;
+        // Linha sem id válido não entra na contagem, então a seção não pode se dizer completa.
+        $invalid = false;
         foreach (self::AWAITING_STATUSES as $st) {
             $statusIds = [];
             $total = 0;
@@ -226,6 +232,7 @@ class DashboardTools
                 foreach ($rows as $t) {
                     $id = (int) ($t['id'] ?? 0);
                     if ($id <= 0) {
+                        $invalid = true;
                         continue;
                     }
                     if (isset($statusIds[$id])) {
@@ -267,7 +274,7 @@ class DashboardTools
             'awaiting_listed_total' => count($tickets),
             'samples_excluded' => count($sampleIds),
             // true se algum status passou do teto lido: a fila pode não ter os mais antigos.
-            'awaiting_partial' => $partial,
+            'awaiting_partial' => $partial || $invalid,
             'awaiting' => array_map(static function (array $t) use ($departments, $now, $withSubject): array {
                 $dept = $departments[(int) ($t['deptid'] ?? 0)] ?? '';
                 $tid = (string) ($t['tid'] ?? '');

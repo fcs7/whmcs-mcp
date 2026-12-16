@@ -593,4 +593,24 @@ class DashboardToolsTest extends TestCase
         $this->assertSame('Domínio', json_decode($json, true)['orders']['items'][0]['product']);
         $this->assertStringNotContainsString('joaosilva', $json);
     }
+
+    public function test_rows_without_valid_id_flag_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'success', 'orders' => ['order' => [
+            ['id' => 1, 'date' => '2026-12-15 10:00:00'],
+            ['date' => '2026-12-15 10:00:00'],
+        ]]];
+        $r['GetTickets:Open'] = ['result' => 'success', 'tickets' => ['ticket' => [
+            ['id' => 7, 'userid' => 5, 'lastreply' => '2026-12-16 10:00:00'],
+            ['id' => 0, 'userid' => 5, 'lastreply' => '2026-12-16 10:00:00'],
+        ]]];
+        $r['GetTickets:Customer-Reply'] = ['result' => 'success', 'tickets' => ['ticket' => []]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame(1, $out['orders']['pending_total']);
+        $this->assertTrue($out['orders']['late_count_partial']);
+        $this->assertSame(1, $out['tickets']['awaiting_listed_total']);
+        $this->assertTrue($out['tickets']['awaiting_partial']);
+    }
 }
