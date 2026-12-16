@@ -20,6 +20,7 @@ use NtMcp\Crm\MgCrmRepository;
 use NtMcp\Tools\BillingTools;
 use NtMcp\Tools\ChipTools;
 use NtMcp\Tools\ClientTools;
+use NtMcp\Tools\DashboardTools;
 use NtMcp\Tools\CrmTools;
 use NtMcp\Tools\DomainTools;
 use NtMcp\Tools\OrderTools;
@@ -65,7 +66,7 @@ use Psr\Log\LoggerInterface;
 final class McpSdkAdapter implements ServerAdapterInterface
 {
     public const SERVER_NAME = 'NT Web WHMCS MCP Server';
-    public const SERVER_VERSION = '2.9.1';
+    public const SERVER_VERSION = '2.9.2';
     public const MAX_BODY_BYTES = 1048576;
     public const SESSION_TTL = 3600;
     public const ELEMENTS_CACHE_FILE = 'mcp_elements.json';
@@ -147,7 +148,7 @@ final class McpSdkAdapter implements ServerAdapterInterface
         $container = new CompatContainer();
         $container->set(LocalApiClient::class, $this->localApi);
         foreach ([
-            BillingTools::class, ClientTools::class, DomainTools::class,
+            BillingTools::class, ClientTools::class, DashboardTools::class, DomainTools::class,
             OrderTools::class, ProjectManagerTools::class, QuoteTools::class,
             ServiceTools::class, SupportInfoTools::class,
             TicketTools::class,

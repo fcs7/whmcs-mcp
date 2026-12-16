@@ -7,6 +7,7 @@ namespace NtMcp\Mcp;
 use Mcp\Capability\Discovery\DiscoveryState;
 use Mcp\Capability\Registry\ToolReference;
 use Mcp\Schema\Tool;
+use Mcp\Schema\ToolAnnotations;
 use NtMcp\Whmcs\Diagnostics;
 use Psr\SimpleCache\CacheInterface;
 
@@ -50,6 +51,8 @@ final class FileElementCache implements CacheInterface
         DiscoveryState::class,
         ToolReference::class,
         Tool::class,
+        // Tool::$annotations (readOnlyHint & cia.) é serializado junto desde a 2.9.2.
+        ToolAnnotations::class,
         \stdClass::class,
     ];
 
