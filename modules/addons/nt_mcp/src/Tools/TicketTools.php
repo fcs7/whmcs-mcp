@@ -6,6 +6,7 @@ use NtMcp\Whmcs\LocalApiClient;
 use NtMcp\Whmcs\ResponseRedactor;
 use NtMcp\Whmcs\ToolJson;
 use Mcp\Capability\Attribute\McpTool;
+use Mcp\Schema\ToolAnnotations;
 use Mcp\Capability\Attribute\Schema;
 
 class TicketTools
@@ -16,7 +17,7 @@ class TicketTools
     public function __construct(private readonly LocalApiClient $api) {}
 
     /** Status: lista separada por vírgula, ex. "Open,Customer-Reply". Alias "awaiting" expande automaticamente. */
-    #[McpTool(name: 'whmcs_list_tickets', description: 'Lista tickets de suporte. fields=lite (default) remove identidade direta, CC e anexos; fields=full é opt-in. Por padrão une Open+Customer-Reply. O campo userid é o clientid (0 = guest). Não traz corpo — use whmcs_get_ticket. flag = id do admin atribuído (0 = ninguém).')]
+    #[McpTool(name: 'whmcs_list_tickets', description: 'Lista tickets de suporte. fields=lite (default) remove identidade direta, CC e anexos; fields=full é opt-in. Por padrão une Open+Customer-Reply. O campo userid é o clientid (0 = guest). Não traz corpo — use whmcs_get_ticket. flag = id do admin atribuído (0 = ninguém).', annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false))]
     public function listTickets(int $clientid = 0, string $status = 'Open,Customer-Reply', int $limitnum = 25, int $deptid = 0, int $limitstart = 0, string $subject = '', bool $hide_sample = true, #[Schema(enum: ['lite', 'full'])] string $fields = 'lite'): string
     {
         self::assertFields($fields);

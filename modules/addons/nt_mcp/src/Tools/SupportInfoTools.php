@@ -5,6 +5,7 @@ namespace NtMcp\Tools;
 use NtMcp\Whmcs\LocalApiClient;
 use NtMcp\Whmcs\ToolJson;
 use Mcp\Capability\Attribute\McpTool;
+use Mcp\Schema\ToolAnnotations;
 
 class SupportInfoTools
 {
@@ -26,7 +27,7 @@ class SupportInfoTools
         return ToolJson::encode($this->api->call('GetSupportStatuses', $params));
     }
 
-    #[McpTool(name: 'whmcs_get_ticket_counts', description: 'Obtém contagem de tickets por status. filteredDepartments/department_scope_limited indicam que o admin do token só vê parte dos departamentos.')]
+    #[McpTool(name: 'whmcs_get_ticket_counts', description: 'Obtém contagem de tickets por status. filteredDepartments/department_scope_limited indicam que o admin do token só vê parte dos departamentos.', annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false))]
     public function getTicketCounts(bool $includeCountsByStatus = true): string
     {
         $params = [];

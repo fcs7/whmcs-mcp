@@ -8,6 +8,7 @@ use NtMcp\Whmcs\LocalApiClient;
 use NtMcp\Whmcs\ResponseRedactor;
 use NtMcp\Whmcs\ToolJson;
 use Mcp\Capability\Attribute\McpTool;
+use Mcp\Schema\ToolAnnotations;
 use Mcp\Capability\Attribute\Schema;
 
 class OrderTools
@@ -17,7 +18,7 @@ class OrderTools
 
     public function __construct(private readonly LocalApiClient $api) {}
 
-    #[McpTool(name: 'whmcs_list_orders', description: 'Lista pedidos com filtros opcionais. fields=lite (default) remove PII direta do cliente; fields=full é opt-in para identidade. Segredos, IP e dump antifraude nunca são retornados.')]
+    #[McpTool(name: 'whmcs_list_orders', description: 'Lista pedidos com filtros opcionais. fields=lite (default) remove PII direta do cliente; fields=full é opt-in para identidade. Segredos, IP e dump antifraude nunca são retornados.', annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false))]
     public function listOrders(string $status = '', int $clientid = 0, int $limitnum = 25, int $limitstart = 0, #[Schema(enum: ['lite', 'full'])] string $fields = 'lite'): string
     {
         self::assertFields($fields);
