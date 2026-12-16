@@ -17,8 +17,9 @@ use Mcp\Schema\ToolAnnotations;
  *
  * Contrato da saída: PROJEÇÃO FECHADA. Nenhum campo de identidade do cliente
  * (nome, e-mail, documento), nenhum valor monetário, nenhum dado de
- * pagamento. Só ids, nome do produto, assunto/status do ticket, datas e
- * contagens. Todos os comandos chamados são classe READ no LocalApiClient.
+ * pagamento. Só ids, nome do produto (rótulo genérico em linha de
+ * domínio), status/prioridade/departamento do ticket, datas e contagens; o
+ * assunto só com include_subject=true. Todos os comandos chamados são classe READ no LocalApiClient.
  */
 class DashboardTools
 {
@@ -119,11 +120,17 @@ class DashboardTools
             }
             $total = max($total, (int) ($resp['totalresults'] ?? 0));
             $rows = self::rows($resp, 'orders', 'order');
+            $before = count($byId);
             foreach ($rows as $o) {
                 $id = (int) ($o['id'] ?? 0);
                 if ($id > 0 && !isset($byId[$id])) {
                     $byId[$id] = $o;
                 }
+            }
+            // Página só com ids já vistos: paginação inconsistente; encerra como parcial
+            // (sem $complete) em vez de repetir páginas até o teto.
+            if (count($rows) > 0 && count($byId) === $before) {
+                break;
             }
             // totalresults ausente é DESCONHECIDO (0), não "zero pedidos".
             if (count($rows) < self::ORDERS_PAGE || ($total > 0 && count($byId) >= $total)) {
@@ -135,11 +142,15 @@ class DashboardTools
         $items = [];
         foreach (array_values($byId) as $o) {
             $line = self::rows($o, 'lineitems', 'lineitem')[0] ?? [];
+            // Em linha de domínio o `product` do GetOrders pode trazer o nome do domínio, que identifica o cliente.
+            $product = ($line['type'] ?? '') === 'domain'
+                ? ((string) ($line['producttype'] ?? '') !== '' ? (string) $line['producttype'] : 'Domínio')
+                : ((string) ($line['product'] ?? '') !== '' ? (string) $line['product'] : 'Pedido');
             $date = self::parse((string) ($o['date'] ?? ''), $now);
             $age = self::ageDays($date, $now);
             $items[] = [
                 'id' => (int) ($o['id'] ?? 0),
-                'product' => (string) ($line['product'] ?? '') !== '' ? (string) $line['product'] : 'Pedido',
+                'product' => $product,
                 'date' => $date?->format('Y-m-d H:i:s'),
                 'age_days' => $age,
                 'late' => $age !== null && $age > $lateDays,
@@ -205,21 +216,29 @@ class DashboardTools
                 }
                 $total = max($total, (int) ($resp['totalresults'] ?? 0));
                 $rows = self::rows($resp, 'tickets', 'ticket');
+                $before = count($statusIds);
                 foreach ($rows as $t) {
                     $id = (int) ($t['id'] ?? 0);
                     if ($id <= 0) {
                         continue;
                     }
                     $statusIds[$id] = true;
-                    if (isset($seen[$id])) {
+                    if (self::isSample($t)) {
+                        if (!isset($seen[$id])) {
+                            $samples++;
+                        }
+                        $seen[$id] = true;
                         continue;
                     }
                     $seen[$id] = true;
-                    if (self::isSample($t)) {
-                        $samples++;
-                        continue;
-                    }
-                    $tickets[] = $t + ['_at' => self::parse((string) ($t['lastreply'] ?? ''), $now) ?? self::parse((string) ($t['date'] ?? ''), $now)];
+                    // Atribuição explícita: um `_at` vindo do upstream não pode sobrescrever o nosso.
+                    $t['_at'] = self::parse((string) ($t['lastreply'] ?? ''), $now) ?? self::parse((string) ($t['date'] ?? ''), $now);
+                    // Mesmo ticket lido de novo (mudou de status entre as consultas): a última leitura vence.
+                    $tickets[$id] = $t;
+                }
+                // Página só com ids já vistos: paginação inconsistente; encerra como parcial.
+                if (count($rows) > 0 && count($statusIds) === $before) {
+                    break;
                 }
                 if (count($rows) < self::TICKETS_PAGE || ($total > 0 && count($statusIds) >= $total)) {
                     $complete = true;
@@ -341,7 +360,7 @@ class DashboardTools
     {
         $formats = [10 => '!Y-m-d', 16 => '!Y-m-d H:i', 19 => '!Y-m-d H:i:s'];
         $format = $formats[strlen($date)] ?? null;
-        if ($format === null || str_starts_with($date, '0000')) {
+        if ($format === null || str_starts_with($date, '0000') || str_contains($date, "\0")) {
             return null;
         }
         $d = \DateTimeImmutable::createFromFormat($format, $date, $now->getTimezone());

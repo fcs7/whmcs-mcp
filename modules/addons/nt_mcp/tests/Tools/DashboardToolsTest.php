@@ -401,4 +401,135 @@ class DashboardToolsTest extends TestCase
         $this->assertSame([], $out['orders']['items']);
         $this->assertSame([], $out['tickets']['awaiting']);
     }
+
+    private function ids(int $from, int $to, array $extra = []): array
+    {
+        $rows = [];
+        for ($i = $from; $i <= $to; $i++) {
+            $rows[] = ['id' => $i, 'tid' => (string) $i, 'userid' => 5, 'subject' => 's', 'lastreply' => '2026-12-01 10:00:00', 'date' => '2026-12-01 10:00:00'] + $extra;
+        }
+        return $rows;
+    }
+
+    public function test_orders_page_without_new_ids_stops_and_flags_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static fn (array $p): array => ['result' => 'success', 'orders' => ['order' => match ($p['limitstart']) {
+            0, 100 => array_map(static fn (int $i): array => ['id' => $i, 'date' => '2026-12-01 10:00:00'], range(1, 100)),
+            default => [],
+        }]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertCount(2, array_filter($this->calls, static fn (array $c): bool => $c[0] === 'GetOrders'));
+        $this->assertSame(100, $out['orders']['pending_total']);
+        $this->assertTrue($out['orders']['late_count_partial']);
+    }
+
+    public function test_ticket_page_without_new_ids_flags_queue_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open'] = fn (array $p): array => ['result' => 'success', 'tickets' => ['ticket' => $p['limitstart'] < 200 ? $this->ids(1, 100) : []]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertTrue($out['tickets']['awaiting_partial']);
+        $this->assertCount(2, array_filter($this->calls, static fn (array $c): bool => $c[0] === 'GetTickets' && $c[1]['status'] === 'Open'));
+    }
+
+    public function test_nul_byte_date_does_not_break_summary(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'success', 'totalresults' => 1, 'orders' => ['order' => [['id' => 5, 'date' => "2026-12-1\0"]]]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame('success', $out['result']);
+        $this->assertNull($out['orders']['items'][0]['date']);
+        $this->assertSame(1, $out['orders']['late_unknown']);
+    }
+
+    public function test_upstream_at_field_cannot_override_internal(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open']['tickets']['ticket'][0]['_at'] = 'abc';
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame('success', $out['result']);
+        $this->assertSame('2026-12-16 09:12:00', array_column($out['tickets']['awaiting'], null, 'id')[10]['last_reply']);
+    }
+
+    public function test_ticket_read_again_with_new_status_keeps_latest_read(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open'] = ['result' => 'success', 'tickets' => ['ticket' => [
+            ['id' => 1, 'tid' => '1', 'userid' => 5, 'status' => 'Open', 'lastreply' => '2026-01-01 10:00:00'],
+        ]]];
+        $r['GetTickets:Customer-Reply'] = ['result' => 'success', 'tickets' => ['ticket' => [
+            ['id' => 1, 'tid' => '1', 'userid' => 5, 'status' => 'Customer-Reply', 'lastreply' => '2026-12-15 10:00:00'],
+            ['id' => 2, 'tid' => '2', 'userid' => 5, 'status' => 'Customer-Reply', 'lastreply' => '2026-11-01 10:00:00'],
+        ]]];
+
+        $one = json_decode($this->makeTools($r)->opsSummary(tickets_limit: 1), true);
+        $this->assertSame(2, $one['tickets']['awaiting'][0]['id']);
+
+        $all = json_decode($this->makeTools($r)->opsSummary(tickets_limit: 25), true);
+        $this->assertSame([2, 1], array_column($all['tickets']['awaiting'], 'id'));
+        $this->assertSame('Customer-Reply', $all['tickets']['awaiting'][1]['status']);
+        $this->assertSame(2, $all['tickets']['awaiting_listed_total']);
+    }
+
+    public function test_downstream_exception_on_second_ticket_page_drops_only_queue(): void
+    {
+        $r = $this->responses();
+        $r['GetTickets:Open'] = fn (array $p): array => $p['limitstart'] === 0
+            ? ['result' => 'success', 'totalresults' => 150, 'tickets' => ['ticket' => $this->ids(1, 100)]]
+            : throw new \RuntimeException('x');
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertFalse($out['tickets']['awaiting_available']);
+        $this->assertTrue($out['tickets']['available']);
+        $this->assertTrue($out['orders']['available']);
+        $this->assertSame('partial', $out['result']);
+        $this->assertContains('tickets_awaiting', array_column($out['errors'], 'section'));
+    }
+
+    public function test_downstream_exception_in_ticket_counts_keeps_queue(): void
+    {
+        $r = $this->responses();
+        $r['GetTicketCounts'] = static fn (array $p): array => throw new \RuntimeException('x');
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertFalse($out['tickets']['available']);
+        $this->assertTrue($out['tickets']['awaiting_available']);
+        $this->assertSame('partial', $out['result']);
+        $this->assertContains('ticket_counts', array_column($out['errors'], 'section'));
+    }
+
+    public function test_output_keeps_the_widget_contract_keys(): void
+    {
+        $out = json_decode($this->makeTools($this->responses())->opsSummary(include_subject: false), true);
+        $missing = static fn (array $required, array $actual): array => array_diff($required, array_keys($actual));
+
+        $this->assertSame([], $missing(['result', 'generated_at', 'orders', 'tickets', 'errors'], $out));
+        $this->assertSame([], $missing(['available', 'pending_total', 'late_days', 'late_count', 'late_unknown', 'late_count_partial', 'items'], $out['orders']));
+        $this->assertSame([], $missing(['id', 'product', 'date', 'age_days', 'late'], $out['orders']['items'][0]));
+        $this->assertSame([], $missing(['available', 'active', 'awaiting_reply', 'flagged', 'by_status', 'department_scope_limited', 'awaiting_available', 'awaiting_statuses', 'awaiting_listed_total', 'samples_excluded', 'awaiting_partial', 'awaiting'], $out['tickets']));
+        $this->assertSame([], $missing(['open', 'customer_reply', 'in_progress', 'answered', 'on_hold'], $out['tickets']['by_status']));
+        $this->assertSame([], $missing(['id', 'tid', 'label', 'status', 'priority', 'department', 'last_reply', 'age_minutes'], $out['tickets']['awaiting'][0]));
+        $this->assertArrayNotHasKey('subject', $out['tickets']['awaiting'][0]);
+    }
+
+    public function test_domain_line_item_does_not_expose_domain_name(): void
+    {
+        $line = ['type' => 'domain', 'product' => 'joaosilva.com.br', 'producttype' => 'Domain Registration'];
+        $r = $this->responses();
+        $r['GetOrders'] = ['result' => 'success', 'totalresults' => 1, 'orders' => ['order' => [['id' => 5, 'date' => '2026-12-01 10:00:00', 'lineitems' => ['lineitem' => [$line]]]]]];
+        $json = $this->makeTools($r)->opsSummary();
+        $this->assertSame('Domain Registration', json_decode($json, true)['orders']['items'][0]['product']);
+        $this->assertStringNotContainsString('joaosilva', $json);
+
+        unset($line['producttype']);
+        $r['GetOrders']['orders']['order'][0]['lineitems']['lineitem'] = [$line];
+        $json = $this->makeTools($r)->opsSummary();
+        $this->assertSame('Domínio', json_decode($json, true)['orders']['items'][0]['product']);
+        $this->assertStringNotContainsString('joaosilva', $json);
+    }
 }
