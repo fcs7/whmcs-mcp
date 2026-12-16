@@ -170,6 +170,34 @@ class DashboardToolsTest extends TestCase
         $this->assertSame('error', json_decode($this->makeTools($r)->opsSummary(), true)['result'], 'tudo falhou');
     }
 
+    public function test_queue_alone_keeps_summary_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = $r['GetTicketCounts'] = ['result' => 'error', 'message' => 'unavailable'];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+
+        $this->assertSame('partial', $out['result']);
+        $this->assertFalse($out['orders']['available']);
+        $this->assertFalse($out['tickets']['available']);
+        $this->assertTrue($out['tickets']['awaiting_available']);
+        $this->assertSame([12, 10], array_column($out['tickets']['awaiting'], 'id'));
+        $this->assertSame(['orders', 'ticket_counts'], array_column($out['errors'], 'section'));
+    }
+
+    public function test_queue_counts_unique_non_sample_tickets_before_display_limit(): void
+    {
+        $r = $this->responses();
+        $duplicate = $r['GetTickets:Open']['tickets']['ticket'][0];
+        $duplicate['status'] = 'Customer-Reply';
+        $r['GetTickets:Customer-Reply']['tickets']['ticket'][] = $duplicate;
+        $out = json_decode($this->makeTools($r)->opsSummary(tickets_limit: 1), true);
+
+        $this->assertSame(2, $out['tickets']['awaiting_listed_total']);
+        $this->assertSame(1, $out['tickets']['samples_excluded']);
+        $this->assertSame([12], array_column($out['tickets']['awaiting'], 'id'));
+        $this->assertFalse($out['tickets']['awaiting_partial']);
+    }
+
     public function test_awaiting_queue_is_sorted_globally_across_pages(): void
     {
         // 250 Open, API do mais NOVO ao mais antigo: os 2 que esperam há mais tempo estão na 3ª página.
@@ -186,7 +214,7 @@ class DashboardToolsTest extends TestCase
         $out = json_decode($this->makeTools($r)->opsSummary(tickets_limit: 3), true);
 
         $this->assertSame(['1', '2'], array_slice(array_column($out['tickets']['awaiting'], 'tid'), 0, 2));
-        $this->assertSame(650, $out['tickets']['awaiting_listed_total']);
+        $this->assertSame(550, $out['tickets']['awaiting_listed_total']);
         $this->assertTrue($out['tickets']['awaiting_partial'], 'Customer-Reply passou do teto de 300');
         $this->assertCount(6, array_filter($this->calls, static fn ($c) => $c[0] === 'GetTickets'), '3 páginas de Open + 3 (teto) de Customer-Reply');
     }

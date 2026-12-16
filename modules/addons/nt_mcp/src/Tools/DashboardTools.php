@@ -76,9 +76,9 @@ class DashboardTools
         $orders = $this->ordersSection($ordersLimit, $lateDays, $now, $errors);
         $tickets = $this->ticketsSection($ticketsLimit, $include_subject, $now, $errors);
 
-        $up = (int) $orders['available'] + (int) $tickets['available'];
+        $hasData = $orders['available'] || $tickets['available'] || $tickets['awaiting_available'];
         return ToolJson::encodeCompact([
-            'result' => $errors === [] ? 'success' : ($up > 0 ? 'partial' : 'error'),
+            'result' => $errors === [] ? 'success' : ($hasData ? 'partial' : 'error'),
             'generated_at' => $now->format(\DateTimeInterface::ATOM),
             'orders' => $orders,
             'tickets' => $tickets,
@@ -165,7 +165,6 @@ class DashboardTools
         // Fila: todas as páginas de cada status (até o teto) e ordenação GLOBAL por espera.
         $tickets = [];
         $seen = [];
-        $listed = 0;
         $samples = 0;
         $partial = false;
         foreach (self::AWAITING_STATUSES as $st) {
@@ -196,8 +195,6 @@ class DashboardTools
                     break;
                 }
             }
-            $total = max($total, $got);
-            $listed += $total;
             $partial = $partial || $got < $total;
         }
         // Quem espera há mais tempo primeiro; data inválida vai para o fim.
@@ -209,7 +206,7 @@ class DashboardTools
             // Fila = status Open + Customer-Reply, sem os tickets de exemplo do WHMCS.
             // Pode diferir de awaiting_reply (GetTicketCounts), que segue a config de status do WHMCS.
             'awaiting_statuses' => self::AWAITING_STATUSES,
-            'awaiting_listed_total' => max(0, $listed - $samples),
+            'awaiting_listed_total' => count($tickets),
             'samples_excluded' => $samples,
             // true se algum status passou do teto lido: a fila pode não ter os mais antigos.
             'awaiting_partial' => $partial,
