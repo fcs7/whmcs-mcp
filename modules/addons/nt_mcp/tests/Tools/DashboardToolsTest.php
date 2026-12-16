@@ -29,8 +29,8 @@ class DashboardToolsTest extends TestCase
         return [
             'GetOrders' => ['result' => 'success', 'totalresults' => 12, 'orders' => ['order' => [
                 ['id' => 2, 'date' => '2026-12-14 08:00:00', 'name' => 'Fulano', 'email' => 'f@x.test', 'amount' => '99.90',
-                 'lineitems' => ['lineitem' => [['product' => 'NT VPS KVM', 'amount' => '99.90']]]],
-                ['id' => 1, 'date' => '2026-12-04 10:00:00', 'lineitems' => ['lineitem' => ['product' => 'NT-Host Plesk']]],
+                 'lineitems' => ['lineitem' => [['type' => 'product', 'product' => 'NT VPS KVM', 'amount' => '99.90']]]],
+                ['id' => 1, 'date' => '2026-12-04 10:00:00', 'lineitems' => ['lineitem' => ['type' => 'product', 'product' => 'NT-Host Plesk']]],
             ]]],
             'GetTicketCounts' => ['result' => 'success', 'allActive' => 3, 'awaitingReply' => 2, 'flaggedTickets' => 1,
                 'filteredDepartments' => [1, 2], 'status' => ['open' => ['count' => 1], 'customerreply' => ['count' => 1], 'inprogress' => ['count' => 1]]],
@@ -503,18 +503,79 @@ class DashboardToolsTest extends TestCase
         $this->assertContains('ticket_counts', array_column($out['errors'], 'section'));
     }
 
-    public function test_output_keeps_the_widget_contract_keys(): void
+    /** Chave nova exige atualizar este teste de propósito (evita vazar campo sensível sem decisão). */
+    public function test_output_matches_the_exact_contract_keys(): void
     {
         $out = json_decode($this->makeTools($this->responses())->opsSummary(include_subject: false), true);
-        $missing = static fn (array $required, array $actual): array => array_diff($required, array_keys($actual));
+        $keys = static fn (array $a): array => array_keys($a);
+        $queueRow = ['id', 'tid', 'label', 'status', 'priority', 'department', 'last_reply', 'age_minutes'];
 
-        $this->assertSame([], $missing(['result', 'generated_at', 'orders', 'tickets', 'errors'], $out));
-        $this->assertSame([], $missing(['available', 'pending_total', 'late_days', 'late_count', 'late_unknown', 'late_count_partial', 'items'], $out['orders']));
-        $this->assertSame([], $missing(['id', 'product', 'date', 'age_days', 'late'], $out['orders']['items'][0]));
-        $this->assertSame([], $missing(['available', 'active', 'awaiting_reply', 'flagged', 'by_status', 'department_scope_limited', 'awaiting_available', 'awaiting_statuses', 'awaiting_listed_total', 'samples_excluded', 'awaiting_partial', 'awaiting'], $out['tickets']));
-        $this->assertSame([], $missing(['open', 'customer_reply', 'in_progress', 'answered', 'on_hold'], $out['tickets']['by_status']));
-        $this->assertSame([], $missing(['id', 'tid', 'label', 'status', 'priority', 'department', 'last_reply', 'age_minutes'], $out['tickets']['awaiting'][0]));
-        $this->assertArrayNotHasKey('subject', $out['tickets']['awaiting'][0]);
+        $this->assertEqualsCanonicalizing(['result', 'generated_at', 'orders', 'tickets', 'errors'], $keys($out));
+        $this->assertEqualsCanonicalizing(['available', 'pending_total', 'late_days', 'late_count', 'late_unknown', 'late_count_partial', 'items'], $keys($out['orders']));
+        $this->assertEqualsCanonicalizing(['id', 'product', 'date', 'age_days', 'late'], $keys($out['orders']['items'][0]));
+        $this->assertEqualsCanonicalizing(['available', 'active', 'awaiting_reply', 'flagged', 'by_status', 'department_scope_limited', 'awaiting_available', 'awaiting_statuses', 'awaiting_listed_total', 'samples_excluded', 'awaiting_partial', 'awaiting'], $keys($out['tickets']));
+        $this->assertEqualsCanonicalizing(['open', 'customer_reply', 'in_progress', 'answered', 'on_hold'], $keys($out['tickets']['by_status']));
+        $this->assertEqualsCanonicalizing($queueRow, $keys($out['tickets']['awaiting'][0]));
+
+        $with = json_decode($this->makeTools($this->responses())->opsSummary(include_subject: true), true);
+        $this->assertEqualsCanonicalizing([...$queueRow, 'subject'], $keys($with['tickets']['awaiting'][0]));
+    }
+
+    public function test_sample_reclassified_between_reads_follows_latest_read(): void
+    {
+        $real = ['id' => 5, 'tid' => '5', 'userid' => 16, 'subject' => 'Problema real', 'lastreply' => '2026-12-16 09:00:00'];
+        $sample = ['id' => 5, 'userid' => 0, 'subject' => 'This is a sample ticket', 'lastreply' => '2026-12-16 09:00:00'];
+        $empty = ['result' => 'success', 'tickets' => ['ticket' => []]];
+
+        $r = $this->responses();
+        $r['GetTickets:Open'] = ['result' => 'success', 'tickets' => ['ticket' => [$real]]];
+        $r['GetTickets:Customer-Reply'] = ['result' => 'success', 'tickets' => ['ticket' => [$sample]]];
+        $t = json_decode($this->makeTools($r)->opsSummary(), true)['tickets'];
+        $this->assertSame([], array_column($t['awaiting'], 'id'));
+        $this->assertSame(1, $t['samples_excluded']);
+        $this->assertSame(0, $t['awaiting_listed_total']);
+
+        $r['GetTickets:Open'] = ['result' => 'success', 'tickets' => ['ticket' => [$sample]]];
+        $r['GetTickets:Customer-Reply'] = ['result' => 'success', 'tickets' => ['ticket' => [$real]]];
+        $t = json_decode($this->makeTools($r)->opsSummary(), true)['tickets'];
+        $this->assertSame([5], array_column($t['awaiting'], 'id'));
+        $this->assertSame(0, $t['samples_excluded']);
+        $this->assertSame(1, $t['awaiting_listed_total']);
+    }
+
+    public function test_overlapping_pages_without_total_flag_partial(): void
+    {
+        $r = $this->responses();
+        $r['GetOrders'] = static fn (array $p): array => ['result' => 'success', 'orders' => ['order' => array_map(
+            static fn (int $i): array => ['id' => $i, 'date' => '2026-12-15 10:00:00'],
+            match ($p['limitstart']) { 0 => range(1, 100), 100 => range(2, 101), default => [] },
+        )]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+        $this->assertSame(101, $out['orders']['pending_total']);
+        $this->assertTrue($out['orders']['late_count_partial']);
+
+        $r = $this->responses();
+        $r['GetTickets:Open'] = fn (array $p): array => ['result' => 'success', 'tickets' => ['ticket' => match ($p['limitstart']) {
+            0 => $this->ids(1, 100), 100 => $this->ids(2, 101), default => [],
+        }]];
+        $out = json_decode($this->makeTools($r)->opsSummary(), true);
+        $this->assertTrue($out['tickets']['awaiting_partial']);
+    }
+
+    public function test_line_item_without_known_type_uses_generic_label(): void
+    {
+        $label = function (array $line): array {
+            $r = $this->responses();
+            $r['GetOrders'] = ['result' => 'success', 'totalresults' => 1, 'orders' => ['order' => [['id' => 5, 'date' => '2026-12-01 10:00:00', 'lineitems' => ['lineitem' => [$line]]]]]];
+            $json = $this->makeTools($r)->opsSummary();
+            return [json_decode($json, true)['orders']['items'][0]['product'], $json];
+        };
+
+        $this->assertSame('Backup Extra', $label(['type' => 'addon', 'product' => 'Backup Extra'])[0]);
+        [$product, $json] = $label(['product' => 'joao.com.br']);
+        $this->assertSame('Pedido', $product);
+        $this->assertStringNotContainsString('joao', $json);
+        $this->assertSame('Upgrade', $label(['type' => 'upgrade', 'product' => 'x.com.br', 'producttype' => 'Upgrade'])[0]);
     }
 
     public function test_domain_line_item_does_not_expose_domain_name(): void

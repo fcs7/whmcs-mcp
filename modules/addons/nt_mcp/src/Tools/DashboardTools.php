@@ -112,6 +112,8 @@ class DashboardTools
         $byId = [];
         $total = 0;
         $complete = false;
+        // Sem total conhecido, id repetido entre páginas indica paginação deslocada; não dá para provar completude.
+        $overlap = false;
         for ($page = 0; $page < self::ORDERS_MAX_PAGES; $page++) {
             $resp = $this->read('GetOrders', ['status' => 'Pending', 'limitnum' => self::ORDERS_PAGE, 'limitstart' => $page * self::ORDERS_PAGE]);
             if (self::isError($resp)) {
@@ -123,7 +125,9 @@ class DashboardTools
             $before = count($byId);
             foreach ($rows as $o) {
                 $id = (int) ($o['id'] ?? 0);
-                if ($id > 0 && !isset($byId[$id])) {
+                if ($id > 0 && isset($byId[$id])) {
+                    $overlap = true;
+                } elseif ($id > 0) {
                     $byId[$id] = $o;
                 }
             }
@@ -142,10 +146,11 @@ class DashboardTools
         $items = [];
         foreach (array_values($byId) as $o) {
             $line = self::rows($o, 'lineitems', 'lineitem')[0] ?? [];
-            // Em linha de domínio o `product` do GetOrders pode trazer o nome do domínio, que identifica o cliente.
-            $product = ($line['type'] ?? '') === 'domain'
-                ? ((string) ($line['producttype'] ?? '') !== '' ? (string) $line['producttype'] : 'Domínio')
-                : ((string) ($line['product'] ?? '') !== '' ? (string) $line['product'] : 'Pedido');
+            // Projeção fechada: só product/addon trazem nome de catálogo em `product`; domínio
+            // (nome do domínio do cliente), tipo ausente ou desconhecido usam producttype ou rótulo genérico.
+            $type = (string) ($line['type'] ?? '');
+            $name = in_array($type, ['product', 'addon'], true) ? (string) ($line['product'] ?? '') : (string) ($line['producttype'] ?? '');
+            $product = $name !== '' ? $name : ($type === 'domain' ? 'Domínio' : 'Pedido');
             $date = self::parse((string) ($o['date'] ?? ''), $now);
             $age = self::ageDays($date, $now);
             $items[] = [
@@ -158,6 +163,7 @@ class DashboardTools
         }
         // Mais antigo primeiro; data inválida/ausente vai para o fim.
         usort($items, static fn (array $a, array $b): int => [$a['date'] === null, $a['date']] <=> [$b['date'] === null, $b['date']]);
+        $totalUnknown = $total === 0;
         $total = max($total, count($items));
 
         return [
@@ -167,7 +173,7 @@ class DashboardTools
             'late_count' => count(array_filter($items, static fn (array $o): bool => $o['late'])),
             'late_unknown' => count(array_filter($items, static fn (array $o): bool => $o['age_days'] === null)),
             // true se o teto foi atingido sem confirmar o fim ou se faltam pendentes: late_count é então um mínimo.
-            'late_count_partial' => !$complete || count($items) < $total,
+            'late_count_partial' => !$complete || count($items) < $total || ($totalUnknown && $overlap),
             'items' => array_slice($items, 0, $limit),
         ];
     }
@@ -201,13 +207,13 @@ class DashboardTools
 
         // Fila: todas as páginas de cada status (até o teto) e ordenação GLOBAL por espera.
         $tickets = [];
-        $seen = [];
-        $samples = 0;
+        $sampleIds = [];
         $partial = false;
         foreach (self::AWAITING_STATUSES as $st) {
             $statusIds = [];
             $total = 0;
             $complete = false;
+            $overlap = false;
             for ($page = 0; $page < self::TICKETS_MAX_PAGES; $page++) {
                 $resp = $this->read('GetTickets', ['status' => $st, 'limitnum' => self::TICKETS_PAGE, 'limitstart' => $page * self::TICKETS_PAGE]);
                 if (self::isError($resp)) {
@@ -222,15 +228,17 @@ class DashboardTools
                     if ($id <= 0) {
                         continue;
                     }
+                    if (isset($statusIds[$id])) {
+                        $overlap = true;
+                    }
                     $statusIds[$id] = true;
                     if (self::isSample($t)) {
-                        if (!isset($seen[$id])) {
-                            $samples++;
-                        }
-                        $seen[$id] = true;
+                        // Última leitura vence também na classificação.
+                        unset($tickets[$id]);
+                        $sampleIds[$id] = true;
                         continue;
                     }
-                    $seen[$id] = true;
+                    unset($sampleIds[$id]);
                     // Atribuição explícita: um `_at` vindo do upstream não pode sobrescrever o nosso.
                     $t['_at'] = self::parse((string) ($t['lastreply'] ?? ''), $now) ?? self::parse((string) ($t['date'] ?? ''), $now);
                     // Mesmo ticket lido de novo (mudou de status entre as consultas): a última leitura vence.
@@ -245,7 +253,7 @@ class DashboardTools
                     break;
                 }
             }
-            $partial = $partial || !$complete || count($statusIds) < $total;
+            $partial = $partial || !$complete || count($statusIds) < $total || ($total === 0 && $overlap);
         }
         // Quem espera há mais tempo primeiro; data inválida vai para o fim.
         usort($tickets, static fn (array $a, array $b): int => [$a['_at'] === null, $a['_at']] <=> [$b['_at'] === null, $b['_at']]);
@@ -257,7 +265,7 @@ class DashboardTools
             // Pode diferir de awaiting_reply (GetTicketCounts), que segue a config de status do WHMCS.
             'awaiting_statuses' => self::AWAITING_STATUSES,
             'awaiting_listed_total' => count($tickets),
-            'samples_excluded' => $samples,
+            'samples_excluded' => count($sampleIds),
             // true se algum status passou do teto lido: a fila pode não ter os mais antigos.
             'awaiting_partial' => $partial,
             'awaiting' => array_map(static function (array $t) use ($departments, $now, $withSubject): array {

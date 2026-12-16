@@ -146,7 +146,7 @@ Legenda de risco:
 
 | # | Tool | Comando | Gate | Default | Risco | Descrição |
 |---|------|---------|------|---------|-------|-----------|
-| 94 | `whmcs_ops_summary` | GetOrders + GetTicketCounts + GetSupportDepartments + GetTickets (Open, Customer-Reply) | READ | on | 🟢 | Resumo de operação em 1 chamada: pedidos pendentes (total, atrasados > `late_days` sobre até 500, mais antigos com idade; `late_unknown` = sem data válida), tickets (ativos, aguardando, por status) e fila Open + Customer-Reply ordenada por espera sobre até 300 por status. Projeção fechada: sem PII de cliente e sem valores; assunto só com `include_subject=true` (máscara de melhor esforço, nomes não). Seções com `available`, `result` success/partial/error e `errors[]`. Linha de domínio sem o nome do domínio. Declara `readOnlyHint=true` (o widget do iPhone a executa em segundo plano) |
+| 94 | `whmcs_ops_summary` | GetOrders + GetTicketCounts + GetSupportDepartments + GetTickets (Open, Customer-Reply) | READ | on | 🟢 | Resumo de operação em 1 chamada: pedidos pendentes (total, atrasados > `late_days` sobre até 500, mais antigos com idade; `late_unknown` = sem data válida), tickets (ativos, aguardando, por status) e fila Open + Customer-Reply ordenada por espera sobre até 300 por status. Projeção fechada: sem PII de cliente e sem valores; assunto só com `include_subject=true` (máscara de melhor esforço, nomes não). Seções com `available`, `result` success/partial/error e `errors[]`. Rótulo do produto só de `product` em linhas product/addon; demais tipos usam `producttype` ou rótulo genérico (nunca o nome do domínio). Declara `readOnlyHint=true` (o widget do iPhone a executa em segundo plano) |
 
 ## SupportInfoTools (3) — todas READ 🟢
 
