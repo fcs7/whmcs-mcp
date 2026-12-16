@@ -23,6 +23,25 @@ class DashboardTools
 {
     private const AWAITING_STATUSES = ['Open', 'Customer-Reply'];
 
+    /** Página de GetOrders e teto de páginas: até 500 pendentes entram na contagem de atraso. */
+    private const ORDERS_PAGE = 100;
+    private const ORDERS_MAX_PAGES = 5;
+
+    /**
+     * Assunto é texto livre do cliente: pode trazer e-mail, CPF/CNPJ, telefone,
+     * valor ou número de cartão. Mascarado antes de sair (ordem importa: cartão
+     * e documento antes de telefone, que é mais genérico).
+     */
+    private const SUBJECT_MASKS = [
+        '/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u' => '[e-mail]',
+        '/\b\d(?:[ .-]?\d){12,18}\b/u' => '[número]',
+        '/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/u' => '[CNPJ]',
+        '/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/u' => '[CPF]',
+        '/(?:R\$|US\$|\$|€)\s?\d[\d.,]*/u' => '[valor]',
+        '/\b\d[\d.]*,\d{2}\b/u' => '[valor]',
+        '/(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[\s-]?\d{4}\b/u' => '[telefone]',
+    ];
+
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $now;
 
@@ -33,7 +52,7 @@ class DashboardTools
 
     #[McpTool(
         name: 'whmcs_ops_summary',
-        description: 'Resumo de operação para painéis somente leitura, numa única chamada: pedidos pendentes (total, os mais antigos com produto, idade em dias e flag de atraso), tickets (ativos, aguardando resposta, contagem por status) e tickets aguardando resposta (assunto, número, departamento, idade). Sem PII de cliente e sem valores.',
+        description: 'Resumo de operação para painéis somente leitura, numa única chamada: pedidos pendentes (total, contagem de atrasados sobre todos os pendentes até 500, os mais antigos com produto e idade em dias), tickets (ativos, aguardando resposta, contagem por status) e tickets aguardando resposta (assunto com e-mail, documento, telefone e valores mascarados; número, departamento, idade). Sem identidade de cliente e sem valores financeiros.',
         annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false),
     )]
     public function opsSummary(
@@ -46,9 +65,21 @@ class DashboardTools
         $lateDays = max(1, min(90, $late_days));
         $now = ($this->now)();
 
-        $orders = $this->api->call('GetOrders', ['status' => 'Pending', 'limitnum' => $ordersLimit]);
-        if (self::isError($orders)) {
-            return self::error('orders', $orders);
+        // Todas as páginas de pendentes (até o teto): a ordem de GetOrders não é
+        // garantida e o atraso tem de ser contado sobre o conjunto, não sobre a amostra.
+        $allOrders = [];
+        $pendingTotal = 0;
+        for ($page = 0; $page < self::ORDERS_MAX_PAGES; $page++) {
+            $resp = $this->api->call('GetOrders', ['status' => 'Pending', 'limitnum' => self::ORDERS_PAGE, 'limitstart' => $page * self::ORDERS_PAGE]);
+            if (self::isError($resp)) {
+                return self::error('orders', $resp);
+            }
+            $pendingTotal = max($pendingTotal, (int) ($resp['totalresults'] ?? 0));
+            $rows = self::rows($resp, 'orders', 'order');
+            array_push($allOrders, ...$rows);
+            if (count($rows) < self::ORDERS_PAGE || count($allOrders) >= $pendingTotal) {
+                break;
+            }
         }
         $counts = $this->api->call('GetTicketCounts', ['includeCountsByStatus' => true]);
         if (self::isError($counts)) {
@@ -77,7 +108,7 @@ class DashboardTools
         $tickets = array_slice($tickets, 0, $ticketsLimit);
 
         $orderItems = [];
-        foreach (self::rows($orders, 'orders', 'order') as $o) {
+        foreach ($allOrders as $o) {
             $line = self::rows($o, 'lineitems', 'lineitem')[0] ?? [];
             $age = self::ageDays((string) ($o['date'] ?? ''), $now);
             $orderItems[] = [
@@ -89,6 +120,8 @@ class DashboardTools
             ];
         }
         usort($orderItems, static fn (array $a, array $b): int => strcmp($a['date'], $b['date']));
+        $lateCount = count(array_filter($orderItems, static fn (array $o): bool => $o['late']));
+        $pendingTotal = max($pendingTotal, count($orderItems));
 
         $status = is_array($counts['status'] ?? null) ? $counts['status'] : [];
         $n = static fn (string $k): int => (int) ($status[$k]['count'] ?? 0);
@@ -97,10 +130,12 @@ class DashboardTools
             'result' => 'success',
             'generated_at' => $now->format(\DateTimeInterface::ATOM),
             'orders' => [
-                'pending_total' => max((int) ($orders['totalresults'] ?? 0), count($orderItems)),
+                'pending_total' => $pendingTotal,
                 'late_days' => $lateDays,
-                'late_count' => count(array_filter($orderItems, static fn (array $o): bool => $o['late'])),
-                'items' => $orderItems,
+                'late_count' => $lateCount,
+                // true se havia mais pendentes que o teto lido: late_count é então um mínimo.
+                'late_count_partial' => count($orderItems) < $pendingTotal,
+                'items' => array_slice($orderItems, 0, $ordersLimit),
             ],
             'tickets' => [
                 'active' => (int) ($counts['allActive'] ?? 0),
@@ -117,7 +152,7 @@ class DashboardTools
                 'awaiting' => array_map(static fn (array $t): array => [
                     'id' => (int) $t['id'],
                     'tid' => (string) ($t['tid'] ?? ''),
-                    'subject' => (string) ($t['subject'] ?? ''),
+                    'subject' => self::maskSubject((string) ($t['subject'] ?? '')),
                     'status' => (string) ($t['status'] ?? ''),
                     'priority' => (string) ($t['priority'] ?? ''),
                     'department' => $departments[(int) ($t['deptid'] ?? 0)] ?? '',
@@ -156,6 +191,12 @@ class DashboardTools
             $v = [$v];
         }
         return array_values(array_filter($v, 'is_array'));
+    }
+
+    private static function maskSubject(string $subject): string
+    {
+        $masked = preg_replace(array_keys(self::SUBJECT_MASKS), array_values(self::SUBJECT_MASKS), $subject);
+        return is_string($masked) ? $masked : '';
     }
 
     private static function isSample(array $t): bool
