@@ -11,6 +11,9 @@
 # Metadados do Windows (WSL) em arquivos baixados
 *:Zone.Identifier
 
+# Relatórios de scan de segurança baixados (detalham achados; repo é público)
+/scan-report/
+
 # Dumps de sessão de assistente
 modules/addons/nt_mcp/[0-9][0-9][0-9][0-9]-*.txt
 
