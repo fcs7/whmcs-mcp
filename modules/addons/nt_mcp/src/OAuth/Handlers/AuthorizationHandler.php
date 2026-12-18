@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace NtMcp\OAuth\Handlers;
 
+use NtMcp\Admin\ExpiredOAuthTokenCleaner;
 use NtMcp\Whmcs\Diagnostics;
 
 use Illuminate\Database\Capsule\Manager as Capsule;
@@ -77,6 +78,14 @@ final class AuthorizationHandler
 
         // Create pending authorization request (to be approved in admin panel)
         $requestId = bin2hex(random_bytes(16));
+
+        // Rota pública que só inseria: os vencidos saem aqui. Melhor esforço —
+        // falha de limpeza não pode derrubar a autorização.
+        try {
+            (new ExpiredOAuthTokenCleaner())->cleanCodes(time());
+        } catch (\Throwable $e) {
+            Diagnostics::report(Diagnostics::CATEGORY_OAUTH, 'authorization_code_cleanup', $e);
+        }
 
         // SECURITY FIX (S2A-01): Store code as SHA-256 hash
         // SECURITY FIX (F-12): Wrap DB insert (pattern from TokenHandler.php)

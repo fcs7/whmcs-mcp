@@ -40,7 +40,11 @@ final class TokenHandler
         // Accept both form-urlencoded and JSON
         $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
         if (str_contains($contentType, 'application/json')) {
-            $params = json_decode(file_get_contents('php://input'), true) ?: [];
+            $body = OAuthHelper::readBody();
+            if ($body === null) {
+                return;
+            }
+            $params = json_decode($body, true) ?: [];
         } else {
             $params = $_POST;
         }

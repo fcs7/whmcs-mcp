@@ -189,8 +189,10 @@ Legenda de risco:
 | 70 | `whmcs_chip_save_lpa` | ChipBridge / nt_chips | WRITE | ⛔ off | 🟠 | Grava LPA de eSIM sem jamais devolvê-lo na resposta |
 
 > As cinco escritas de chip não passam pela LocalAPI, pois não há comando WHMCS para
-> esse domínio. `ChipGuard` aplica `nt_mcp_readonly`, `nt_mcp_enable_write` e, no vínculo
-> a serviço, a allowlist de clientes. Se o addon `nt_chips` não estiver disponível, as
+> esse domínio. `ChipGuard` aplica `nt_mcp_readonly`, `nt_mcp_enable_write` e a allowlist
+> de clientes: no vínculo a serviço e em `set_iccid`/`validate_play`/`save_lpa` quando o chip já
+> está atribuído — dono do serviço (`tblhosting.userid`) se houver `service_id`, `client_id` do chip
+> só como fallback (estoque sem dono segue só pelo gate WRITE). Se o addon `nt_chips` não estiver disponível, as
 > seis tools permanecem descobertas e retornam um erro de capacidade estruturado.
 
 ---
@@ -416,6 +418,12 @@ Regras (aplicadas em `LocalApiClient::assertTargetAllowed`, só para comandos n�
   lookup com erro, vazio, ou com outro id (filtro ignorado) = **negado**.
   Registro **guest/órfão** (userid 0) não tem cliente a checar — para cobrir guests,
   configure também a allowlist de tickets.
+- `contactid` (`UpdateContact`) não tem lookup de dono na LocalAPI: com a allowlist de clientes
+  configurada é **negado** (`contactid→clientid`), mesmo com `clientid` junto; sem ela, passa como antes.
+- Chips (regra do `ChipGuard`, fora do `LocalApiClient`): `whmcs_chip_set_iccid`,
+  `whmcs_chip_validate_play` e `whmcs_chip_save_lpa` respeitam a allowlist de clientes quando o chip
+  já está atribuído. O dono checado é o do serviço (`tblhosting.userid`) se o chip tem `service_id`;
+  `client_id` do chip (snapshot) só serve de fallback. Serviço sem dono resolvível = nega quando a allowlist de clientes está configurada.
 - O gate de classe (DESTRUCTIVE/FINANCIAL opt-in) e o `confirm=true` das tools continuam
   valendo ANTES da resolução: classe desligada nega sem fazer lookup.
 - Falha de leitura da config ou token não numérico → lista vazia = nega todo alvo (fail-closed, auditado).

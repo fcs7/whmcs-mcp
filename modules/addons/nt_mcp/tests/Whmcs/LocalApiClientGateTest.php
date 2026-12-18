@@ -520,6 +520,27 @@ class LocalApiClientGateTest extends TestCase
         $this->assertSame('success', $c->call('GetTicket', ['ticketid' => 999])['result']);
     }
 
+    public function test_client_allowlist_denies_update_contact_by_contactid(): void
+    {
+        $cmds = [];
+        $c = $this->targetClient(['allowlist_clientids' => [5]], null, $cmds);
+        $this->assertTargetDenied(fn() => $c->call('UpdateContact', ['contactid' => 3, 'email' => 'a@b.c']), 'contactid');
+        $this->assertNotContains('UpdateContact', $cmds, 'write nunca chegou à API');
+
+        // clientid permitido junto não prova o vínculo do contato.
+        $this->assertTargetDenied(fn() => $c->call('UpdateContact', ['contactid' => 3, 'clientid' => 5]), 'contactid');
+        $this->assertTargetDenied(fn() => $c->call('UpdateContact', ['contactid' => 0]), 'contactid');
+        $this->assertTargetDenied(fn() => $c->call('UpdateContact', ['contactid' => -1]), 'contactid');
+        $this->assertNotContains('UpdateContact', $cmds);
+    }
+
+    public function test_update_contact_without_client_allowlist_passes(): void
+    {
+        $c = $this->targetClient(['allowlist_ticketids' => [1]]);
+        $this->assertSame('success', $c->call('UpdateContact', ['contactid' => 3])['result']);
+        $this->assertSame('success', $this->targetClient([])->call('UpdateContact', ['contactid' => 3])['result']);
+    }
+
     public function test_commands_without_any_target_param_follow_class_gate_only(): void
     {
         $c = $this->targetClient(['allowlist_clientids' => [5], 'allowlist_ticketids' => [1]]);

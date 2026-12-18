@@ -302,6 +302,7 @@ class LocalApiClient
      *    (GetQuotes) — todos READ, auditados. Registro guest/órfão (userid 0)
      *    = sem cliente a checar (para cobrir guests, configure também a
      *    allowlist de tickets).
+     *    `contactid` (UpdateContact) não tem lookup: nega sob allowlist de clientes, mesmo com `clientid`.
      * Comandos sem nenhum desses params (AddClient, projetos/tarefas) não têm
      * alvo checável e seguem só pelo gate de classe. Falha de leitura de
      * config, lista inválida ou alvo não resolvível = NEGA (fail-closed).
@@ -322,6 +323,12 @@ class LocalApiClient
         }
 
         if ($clientList !== null) {
+            // `contactid` (UpdateContact): a LocalAPI não lê contato por id (GetContacts
+            // filtra por cliente), então nenhum `clientid` vindo junto prova o vínculo.
+            // shortcut: bloqueia UpdateContact inteiro sob allowlist de clientes; se fizer falta, resolver o dono em tblcontacts.
+            if (array_key_exists('contactid', $params)) {
+                $this->denyTarget($command, $params, 'contactid→clientid');
+            }
             if ($clientId === null) {
                 [$clientId, $via] = $this->resolveIndirectClientId($params, $ticketId);
                 if ($via !== null && $clientId === null) {

@@ -151,9 +151,11 @@ class ChipTools
         $metadata = AuditMetadata::ids(['chip_id' => $chip_id]);
         $this->guard->assertWriteAllowed('whmcs_chip_set_iccid', $metadata);
 
-        if ($this->chips->find($chip_id) === null) {
+        $chip = $this->chips->find($chip_id);
+        if ($chip === null) {
             return self::error('chip_not_found', 'Chip inexistente.', ['chip_id' => $chip_id]);
         }
+        $this->assertChipOwnerAllowed('whmcs_chip_set_iccid', $chip, $metadata);
 
         if (!$this->chips->setIccid($chip_id, $iccid)) {
             return self::error(
@@ -200,6 +202,7 @@ class ChipTools
 
         $metadata = AuditMetadata::ids(['chip_id' => $chipId]);
         $this->guard->assertWriteAllowed('whmcs_chip_validate_play', $metadata);
+        $this->assertChipOwnerAllowed('whmcs_chip_validate_play', $chip, $metadata);
 
         $lookup = $this->chips->validateAgainstPlay($chipId);
         if (!$lookup['ok']) {
@@ -322,6 +325,7 @@ class ChipTools
         if ($chip === null) {
             return self::error('chip_not_found', 'Chip inexistente.', ['chip_id' => $chip_id]);
         }
+        $this->assertChipOwnerAllowed('whmcs_chip_save_lpa', $chip, $metadata);
 
         $this->chips->setLpaCode($chip_id, $lpa_code);
 
@@ -388,6 +392,25 @@ class ChipTools
         }
 
         return null;
+    }
+
+    /**
+     * Chip já atribuído pertence a um cliente: vale a allowlist por alvo (#14).
+     * Com serviço, o dono é o do serviço (tblhosting.userid) — o `client_id` do
+     * chip é snapshot e fica stale se o serviço migrar. Estoque sem dono segue
+     * só pelo gate WRITE, senão register → validate_play → assign travaria.
+     */
+    private function assertChipOwnerAllowed(string $operation, object $chip, AuditMetadata $metadata): void
+    {
+        $serviceId = (int) ($chip->service_id ?? 0);
+        if ($serviceId > 0) {
+            $this->guard->assertClientAllowed($operation, $this->chips->serviceOwner($serviceId), $metadata);
+            return;
+        }
+        $owner = (int) ($chip->client_id ?? 0);
+        if ($owner > 0) {
+            $this->guard->assertClientAllowed($operation, $owner, $metadata);
+        }
     }
 
     private static function unavailable(): CallToolResult
