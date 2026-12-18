@@ -413,6 +413,7 @@ class LocalApiClientGateTest extends TestCase
     {
         $client = new LocalApiClient('testadmin');
         $client->setGates(['write' => true, 'destructive' => true, 'financial' => true] + $lists);
+        $client->setAdminIdResolver(fn(string $u) => 7); // comandos de projeto exigem adminid
         $client->setCallable(function (string $cmd, array $params) use ($fn, &$cmds) {
             $cmds[] = $cmd;
             return $fn ? $fn($cmd, $params) : ['result' => 'success'];
@@ -539,6 +540,56 @@ class LocalApiClientGateTest extends TestCase
         $c = $this->targetClient(['allowlist_ticketids' => [1]]);
         $this->assertSame('success', $c->call('UpdateContact', ['contactid' => 3])['result']);
         $this->assertSame('success', $this->targetClient([])->call('UpdateContact', ['contactid' => 3])['result']);
+    }
+
+    public function test_client_allowlist_denies_project_writes_by_projectid(): void
+    {
+        $cmds = [];
+        $c = $this->targetClient(['allowlist_clientids' => [5]], null, $cmds);
+        $calls = [
+            'UpdateProject' => ['projectid' => 1, 'title' => 'x'],
+            'AddProjectTask' => ['projectid' => 1, 'task' => 'x'],
+            'UpdateProjectTask' => ['projectid' => 1, 'taskid' => 2],
+            'StartTaskTimer' => ['projectid' => 1, 'taskid' => 2],
+            'EndTaskTimer' => ['projectid' => 1, 'timerid' => 3],
+            'AddProjectMessage' => ['projectid' => 1, 'message' => 'x'],
+        ];
+        foreach ($calls as $cmd => $params) {
+            $this->assertTargetDenied(fn() => $c->call($cmd, $params), 'projectid');
+        }
+        foreach ([0, -1] as $id) {
+            $this->assertTargetDenied(fn() => $c->call('UpdateProject', ['projectid' => $id]), 'projectid');
+        }
+        $this->assertSame([], $cmds, 'nenhuma escrita chegou à API');
+    }
+
+    public function test_project_writes_pass_without_client_allowlist_and_get_project_is_read(): void
+    {
+        $this->assertSame('success', $this->targetClient(['allowlist_ticketids' => [1]])->call('UpdateProject', ['projectid' => 1])['result']);
+        $this->assertSame('success', $this->targetClient([])->call('UpdateProject', ['projectid' => 1])['result']);
+        $both = $this->targetClient(['allowlist_clientids' => [5], 'allowlist_ticketids' => [1]]);
+        $this->assertSame('success', $both->call('GetProject', ['projectid' => 1])['result']);
+    }
+
+    public function test_create_project_ticketids_denied_under_any_target_allowlist(): void
+    {
+        foreach ([['allowlist_clientids' => [5]], ['allowlist_ticketids' => [1]]] as $lists) {
+            $c = $this->targetClient($lists);
+            $this->assertTargetDenied(fn() => $c->call('CreateProject', ['title' => 'x', 'ticketids' => '1,2']), 'ticketids');
+        }
+        // userid permitido não libera o CSV de tickets.
+        $both = $this->targetClient(['allowlist_clientids' => [5], 'allowlist_ticketids' => [1]]);
+        $this->assertTargetDenied(fn() => $both->call('CreateProject', ['title' => 'x', 'userid' => 5, 'ticketids' => '1']), 'ticketids');
+        $none = $this->targetClient([]);
+        $this->assertSame('success', $none->call('CreateProject', ['title' => 'x', 'ticketids' => '1,2'])['result']);
+    }
+
+    public function test_create_project_without_ticketids_follows_userid_check(): void
+    {
+        $c = $this->targetClient(['allowlist_clientids' => [5]]);
+        $this->assertSame('success', $c->call('CreateProject', ['title' => 'x', 'userid' => 5])['result']);
+        $this->assertSame('success', $c->call('CreateProject', ['title' => 'x'])['result']);
+        $this->assertTargetDenied(fn() => $c->call('CreateProject', ['title' => 'x', 'userid' => 99]), 'clientid');
     }
 
     public function test_commands_without_any_target_param_follow_class_gate_only(): void

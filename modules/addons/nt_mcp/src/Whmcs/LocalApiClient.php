@@ -303,7 +303,9 @@ class LocalApiClient
      *    = sem cliente a checar (para cobrir guests, configure também a
      *    allowlist de tickets).
      *    `contactid` (UpdateContact) não tem lookup: nega sob allowlist de clientes, mesmo com `clientid`.
-     * Comandos sem nenhum desses params (AddClient, projetos/tarefas) não têm
+     *    `projectid` (escritas em projeto existente) nega sob allowlist de clientes;
+     *    `ticketids` (CreateProject) nega sob qualquer das duas.
+     * Comandos sem nenhum desses params (AddClient, To-Do) não têm
      * alvo checável e seguem só pelo gate de classe. Falha de leitura de
      * config, lista inválida ou alvo não resolvível = NEGA (fail-closed).
      */
@@ -315,6 +317,11 @@ class LocalApiClient
             return;
         }
 
+        // `ticketids` (CreateProject) é CSV que nenhuma das listas confere: nega.
+        if (array_key_exists('ticketids', $params)) {
+            $this->denyTarget($command, $params, 'ticketids');
+        }
+
         $ticketId = self::firstIntParam($params, self::TICKET_TARGET_PARAMS);
         $clientId = self::firstIntParam($params, self::CLIENT_TARGET_PARAMS);
 
@@ -323,11 +330,15 @@ class LocalApiClient
         }
 
         if ($clientList !== null) {
-            // `contactid` (UpdateContact): a LocalAPI não lê contato por id (GetContacts
-            // filtra por cliente), então nenhum `clientid` vindo junto prova o vínculo.
-            // shortcut: bloqueia UpdateContact inteiro sob allowlist de clientes; se fizer falta, resolver o dono em tblcontacts.
-            if (array_key_exists('contactid', $params)) {
-                $this->denyTarget($command, $params, 'contactid→clientid');
+            // Alvos cujo dono não é resolvido aqui: `contactid` (UpdateContact — a LocalAPI
+            // não lê contato por id, e nenhum `clientid` vindo junto prova o vínculo) e
+            // `projectid` (projeto/tarefa/timer/mensagem).
+            // shortcut: bloqueia UpdateContact e as escritas em projeto existente sob allowlist de clientes;
+            // se fizer falta, resolver o dono em tblcontacts / via GetProject.
+            foreach (['contactid', 'projectid'] as $unresolved) {
+                if (array_key_exists($unresolved, $params)) {
+                    $this->denyTarget($command, $params, "{$unresolved}→clientid");
+                }
             }
             if ($clientId === null) {
                 [$clientId, $via] = $this->resolveIndirectClientId($params, $ticketId);

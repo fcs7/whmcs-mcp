@@ -427,8 +427,13 @@ Regras (aplicadas em `LocalApiClient::assertTargetAllowed`, só para comandos n�
 - O gate de classe (DESTRUCTIVE/FINANCIAL opt-in) e o `confirm=true` das tools continuam
   valendo ANTES da resolução: classe desligada nega sem fazer lookup.
 - Falha de leitura da config ou token não numérico → lista vazia = nega todo alvo (fail-closed, auditado).
+- Escritas com `projectid` (`UpdateProject`, `AddProjectTask`, `UpdateProjectTask`, `StartTaskTimer`,
+  `EndTaskTimer`, `AddProjectMessage`) são **negadas** sob a allowlist de clientes (dono não resolvido).
+  `ticketids` do `whmcs_create_project` é negado com qualquer allowlist de alvo configurada;
+  `whmcs_create_project` sem `ticketids` segue (com `userid`, checado pela lista de clientes; sem `userid`
+  e sem `ticketids` segue só pelo gate de classe, como `AddClient`).
 - **Não cobertos**: comandos sem nenhum id de alvo (`AddClient`, `CreateQuote` sem `userid`,
-  projetos/tarefas/To-Do). Esses seguem só pelo gate de classe.
+  To-Do). Esses seguem só pelo gate de classe.
 
 Complementos na camada de tool (não substituem o gate central):
 

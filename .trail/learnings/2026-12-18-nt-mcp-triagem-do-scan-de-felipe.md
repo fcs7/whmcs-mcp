@@ -13,6 +13,7 @@ touches:
 
 ## Decided
 - O scan externo (pasta local `scan-report/`, fora do git) rodou em `origin/main` 7832d19. Dos 12 achados, entram em código só os de correção pequena e fronteira real: allowlist de cliente nas mutações de chip já atribuído (`ChipTools::assertChipOwnerAllowed`, pelo dono do serviço), `contactid` negado sob allowlist de clientes (`LocalApiClient::assertTargetAllowed`, antes de olhar `clientid`), limpeza em lotes de pedidos OAuth vencidos (`ExpiredOAuthTokenCleaner::cleanCodes`, chamado também no `/authorize`) e teto de corpo JSON em `/register` e `/token` (`OAuthHelper::readBody`, 64 KiB).
+- Projetos (decisão do dono, 2026-12-18): escrita com `projectid` é negada sob a allowlist de clientes e `ticketids` do `CreateProject` sob qualquer das duas listas. `CreateProject` sem `ticketids` segue (com `userid`, checado pela lista de clientes). Negar em vez de resolver o dono via `GetProject` foi escolha dele.
 - Nenhuma assinatura de tool muda, então `SERVER_VERSION` fica como está.
 - Trabalho parte de `origin/main` em branch novo: `fix/production-security` já tinha sido mergeado (PR #40) e estava 11 commits atrás.
 - O repo é PÚBLICO: o detalhe dos achados não corrigidos fica fora de commit, PR e desta nota.
