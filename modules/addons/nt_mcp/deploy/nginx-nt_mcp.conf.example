@@ -1,50 +1,81 @@
 # NT MCP — Hardening para nginx / Plesk
 # ============================================================================
-# IMPORTANTE: o arquivo .htaccess do addon SO funciona no Apache. Se o WHMCS
-# e servido por nginx (comum em Plesk), as protecoes do .htaccess sao
-# IGNORADAS e `src/`, `vendor/`, `data/`, `tests/`, `composer.*` podem ficar
-# acessiveis via HTTP. Estes blocos espelham
-# modules/addons/nt_mcp/.htaccess para nginx.
+# IMPORTANTE: o arquivo .htaccess do addon SO funciona no Apache. Se o nginx
+# entrega o PHP direto ao PHP-FPM (comum em Plesk), as protecoes do .htaccess
+# sao IGNORADAS para arquivos .php e `src/`, `vendor/`, `templates/` etc.
+# ficam alcancaveis via HTTP.
+#
+# POR QUE PREFIXO (`^~`) E NAO REGEX (`~`)
+#   O nginx avalia locations regex na ordem em que aparecem na configuracao
+#   e o primeiro match vence. Em paineis como o Plesk, as diretivas adicionais
+#   entram DEPOIS do `location ~ \.php` gerado pelo painel: uma regra regex
+#   colada ali nunca chega a ser avaliada para .php (o arquivo interno
+#   responde 200). Um match exato (`location =`) encerra a busca. Sem ele,
+#   o nginx toma o prefixo mais longo que casa e, se esse prefixo tiver
+#   `^~`, nao consulta nenhuma regex. Os dois independem da ordem. Por isso
+#   os blocos 1 e 2, que sao os que protegem de fato, nao usam regex.
 #
 # COMO USAR
-#   1. Cole os blocos abaixo DENTRO do `server { ... }` do dominio do WHMCS.
-#   2. Eles DEVEM aparecer ANTES do `location ~ \.php$` generico (PHP-FPM),
-#      porque o nginx avalia locations regex na ordem de definicao e o
-#      primeiro match vence.
-#   3. Recarregue: `nginx -t && systemctl reload nginx`
+#   1. Cole os blocos abaixo DENTRO do `server { ... }` do dominio do WHMCS
 #      (no Plesk: Websites & Domains > Apache & nginx Settings >
 #       "Additional nginx directives").
-#   4. VERIFIQUE (deve dar 403/404):
-#        curl -I https://SEU-HOST/modules/addons/nt_mcp/composer.json
+#   2. Recarregue: `nginx -t && systemctl reload nginx` (o Plesk faz sozinho
+#      ao salvar).
+#   3. VERIFIQUE (deve dar 404):
 #        curl -I https://SEU-HOST/modules/addons/nt_mcp/src/Server.php
+#        curl -I https://SEU-HOST/modules/addons/nt_mcp/vendor/autoload.php
+#        curl -I https://SEU-HOST/modules/addons/nt_mcp/templates/admin/dashboard.php
+#        curl -I https://SEU-HOST/modules/addons/nt_mcp/nt_mcp.php
+#        curl -I https://SEU-HOST/modules/addons/nt_mcp/composer.json
 #        curl -I https://SEU-HOST/modules/addons/nt_mcp/data/
-#      E (deve responder 401/200, nao 403):
+#      E (NAO pode dar 403/404; o normal sem token e 401, 405 ou 429):
 #        curl -I https://SEU-HOST/modules/addons/nt_mcp/mcp.php
+#      Um 200 em arquivo interno significa que a regra NAO esta valendo.
 # ============================================================================
 
-# 1. Bloqueia diretorios internos (codigo, libs, testes, runtime, deploy).
-location ~ ^/modules/addons/nt_mcp/(src|vendor|tests|data|deploy|\.phpunit\.cache)/ {
-    deny all;   # 403 (troque por `return 404;` se preferir ocultar a existencia)
-}
+# 1. Diretorios internos (codigo, libs, templates, testes, runtime, deploy,
+#    docs). Prefixo com `^~`: vence a regra de PHP independente da ordem.
+location ^~ /modules/addons/nt_mcp/src/            { return 404; }
+location ^~ /modules/addons/nt_mcp/vendor/         { return 404; }
+location ^~ /modules/addons/nt_mcp/templates/      { return 404; }
+location ^~ /modules/addons/nt_mcp/tests/          { return 404; }
+location ^~ /modules/addons/nt_mcp/data/           { return 404; }
+location ^~ /modules/addons/nt_mcp/deploy/         { return 404; }
+location ^~ /modules/addons/nt_mcp/docs/           { return 404; }
+location ^~ /modules/addons/nt_mcp/.phpunit.cache/ { return 404; }
 
-# 2. Bloqueia arquivos sensiveis por extensao dentro do addon.
+# 2. Arquivos da raiz do addon que nao sao entrypoint HTTP. Tambem
+#    independem da ordem. `nt_mcp.php` e carregado pelo WHMCS por include
+#    (painel admin), nunca por URL direta; vai como prefixo, sem barra final,
+#    para cobrir tambem `nt_mcp.php/qualquer-coisa` (PATH_INFO).
+location ^~ /modules/addons/nt_mcp/nt_mcp.php   { return 404; }
+location = /modules/addons/nt_mcp/composer.json { return 404; }
+location = /modules/addons/nt_mcp/composer.lock { return 404; }
+location = /modules/addons/nt_mcp/phpunit.xml   { return 404; }
+location = /modules/addons/nt_mcp/.htaccess     { return 404; }
+
+# ----------------------------------------------------------------------------
+# Os blocos 3 a 5 sao regex: defesa em profundidade para arquivo novo que
+# apareca fora da lista acima. So valem se forem avaliados antes de outra
+# regex que tambem case (ver "POR QUE PREFIXO"). Nao conte com eles sozinhos.
+# ----------------------------------------------------------------------------
+
+# 3. Arquivos sensiveis por extensao dentro do addon.
 location ~ ^/modules/addons/nt_mcp/.*\.(json|lock|xml|ya?ml|md|txt|dist|bak|orig|swp|env|log|ini|sh|neon)$ {
-    deny all;
+    return 404;
 }
 
-# 3. Bloqueia dotfiles dentro do addon (.gitignore, .env, .htaccess, etc.).
-location ~ ^/modules/addons/nt_mcp/.*/?\.[^/]+$ {
-    deny all;
+# 4. Dotfiles dentro do addon (.gitignore, .env, .htaccess, etc.).
+location ~ ^/modules/addons/nt_mcp/(.*/)?\.[^/]+$ {
+    return 404;
 }
 
-# 4. Whitelist de entrypoints PHP: SO mcp.php, oauth.php e nt_mcp.php podem
-#    executar. Qualquer outro .php sob o addon e negado (defesa em
-#    profundidade, mesmo que os blocos acima falhem).
-location ~ ^/modules/addons/nt_mcp/(?!(mcp|oauth|nt_mcp)\.php($|/)).*\.php($|/) {
-    deny all;
+# 5. Whitelist de entrypoints PHP: so mcp.php e oauth.php executam por URL.
+location ~ ^/modules/addons/nt_mcp/(?!(mcp|oauth)\.php($|/)).*\.php($|/) {
+    return 404;
 }
 
-# 5. Discovery OAuth 2.1 (RFC 8414) — equivalente nginx do
+# 6. Discovery OAuth 2.1 (RFC 8414) — equivalente nginx do
 #    deploy/htaccess-well-known.conf. Necessario para auto-discovery do
 #    Claude.ai / Claude Code. Coloque na raiz do dominio (server block).
 location = /.well-known/oauth-authorization-server {
