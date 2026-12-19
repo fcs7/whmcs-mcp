@@ -203,6 +203,91 @@ final class ChipToolsTest extends TestCase
         $this->assertSame(500, $payload['client_id']);
     }
 
+    /** Cada mutação de chip já atribuído: dono fora da allowlist recusa sem escrever. */
+    #[Test]
+    public function mutations_deny_chip_owner_outside_the_client_allowlist(): void
+    {
+        $gates = ['write' => true, 'allowlist_clientids' => [1, 2]];
+        $calls = [
+            'set_iccid' => fn (ChipTools $t) => $t->setIccid(42, '8955170000000000004'),
+            'validate_play' => fn (ChipTools $t) => $t->validatePlay('8955170000000000001'),
+            'save_lpa' => fn (ChipTools $t) => $t->saveLpa(42, 'LPA:1$x'),
+        ];
+
+        foreach ($calls as $name => $call) {
+            $bridge = new FakeChipBridge();
+            $bridge->chips[42] = $this->chip(['client_id' => 500]);
+            $bridge->byIccid['8955170000000000001'] = $this->chip(['client_id' => 500]);
+
+            try {
+                $call($this->tools($bridge, $gates));
+                $this->fail("$name devia recusar dono fora da allowlist");
+            } catch (AuthorizationException $e) {
+                $this->assertMatchesRegularExpression('/write_target_not_allowed/', $e->getMessage(), $name);
+            }
+            $this->assertSame([], $bridge->iccidWrites, $name);
+            $this->assertSame([], $bridge->lpaWrites, $name);
+            $this->assertNull($bridge->validated, $name);
+        }
+    }
+
+    #[Test]
+    public function mutations_on_stock_chip_without_owner_skip_the_client_allowlist(): void
+    {
+        $gates = ['write' => true, 'allowlist_clientids' => [1, 2]];
+        $bridge = new FakeChipBridge();
+        $bridge->chips[42] = $this->chip(['client_id' => null]);
+        $bridge->byIccid['8955170000000000001'] = $this->chip(['client_id' => 0]);
+        $tools = $this->tools($bridge, $gates);
+
+        $this->assertSame('success', $this->payload($tools->saveLpa(42, 'LPA:1$x'))['result']);
+        $this->assertSame('success', $this->payload($tools->setIccid(42, '8955170000000000004'))['result']);
+        $this->payload($tools->validatePlay('8955170000000000001'));
+        $this->assertSame(42, $bridge->validated);
+    }
+
+    /** Dono vivo = o do serviço (tblhosting.userid); o client_id do chip é snapshot. */
+    #[Test]
+    public function service_owner_wins_over_stale_chip_client_id(): void
+    {
+        $gates = ['write' => true, 'allowlist_clientids' => [500]];
+
+        // client_id dentro da allowlist, mas o serviço migrou para fora: recusa.
+        $bridge = new FakeChipBridge();
+        $bridge->chips[42] = $this->chip(['client_id' => 500, 'service_id' => 9]);
+        $bridge->owners[9] = 999;
+        try {
+            $this->tools($bridge, $gates)->saveLpa(42, 'LPA:1$x');
+            $this->fail('devia recusar: dono vivo do serviço fora da allowlist');
+        } catch (AuthorizationException $e) {
+            $this->assertMatchesRegularExpression('/write_target_not_allowed/', $e->getMessage());
+        }
+        $this->assertSame([], $bridge->lpaWrites);
+
+        // client_id fora, dono vivo do serviço dentro: segue.
+        $bridge = new FakeChipBridge();
+        $bridge->chips[42] = $this->chip(['client_id' => 1, 'service_id' => 9]);
+        $bridge->owners[9] = 500;
+        $this->assertSame('success', $this->payload($this->tools($bridge, $gates)->saveLpa(42, 'LPA:1$x'))['result']);
+
+        // serviço sem dono resolvível: nega.
+        $bridge = new FakeChipBridge();
+        $bridge->chips[42] = $this->chip(['client_id' => 500, 'service_id' => 9]);
+        $this->expectException(AuthorizationException::class);
+        $this->tools($bridge, $gates)->saveLpa(42, 'LPA:1$x');
+    }
+
+    #[Test]
+    public function mutations_on_chip_owned_inside_the_client_allowlist_proceed(): void
+    {
+        $bridge = new FakeChipBridge();
+        $bridge->chips[42] = $this->chip(['client_id' => 500]);
+        $tools = $this->tools($bridge, ['write' => true, 'allowlist_clientids' => [500]]);
+
+        $this->assertSame('success', $this->payload($tools->saveLpa(42, 'LPA:1$x'))['result']);
+        $this->assertArrayHasKey(42, $bridge->lpaWrites);
+    }
+
     // ---------------------------------------------------------------
     // register / set_iccid / save_lpa
     // ---------------------------------------------------------------

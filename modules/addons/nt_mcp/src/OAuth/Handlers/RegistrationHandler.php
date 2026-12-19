@@ -33,7 +33,11 @@ final class RegistrationHandler
             return;
         }
 
-        $input = json_decode(file_get_contents('php://input'), true);
+        $body = OAuthHelper::readBody();
+        if ($body === null) {
+            return;
+        }
+        $input = json_decode($body, true);
         if (!is_array($input)) {
             OAuthHelper::error(400, 'invalid_request', 'Invalid JSON body');
             return;

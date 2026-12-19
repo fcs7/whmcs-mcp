@@ -59,4 +59,46 @@ final class ExpiredOAuthTokenCleanerTest extends TestCase
         ));
         $this->assertSame([], FakeCapsule::$rows['mod_nt_mcp_oauth_tokens']);
     }
+
+    public function test_clean_codes_removes_only_codes_expired_at_or_before_now(): void
+    {
+        FakeCapsule::withRows('mod_nt_mcp_oauth_codes', [
+            ['id' => 1, 'expires_at' => 999],
+            ['id' => 2, 'expires_at' => 1000],
+            ['id' => 3, 'expires_at' => 1001],
+        ]);
+
+        $this->assertSame(2, (new ExpiredOAuthTokenCleaner())->cleanCodes(1000));
+        $this->assertSame([3], array_map(
+            static fn(object $row): int => (int) $row->id,
+            FakeCapsule::$rows['mod_nt_mcp_oauth_codes']
+        ));
+    }
+
+    public function test_clean_codes_deletes_in_bounded_batches_by_lowest_id(): void
+    {
+        FakeCapsule::withRows('mod_nt_mcp_oauth_codes', [['id' => 1, 'expires_at' => 1]]);
+
+        (new ExpiredOAuthTokenCleaner())->cleanCodes(1000);
+
+        // FakeCapsule::delete() não honra take/orderBy: só se prova que o teto foi pedido.
+        $this->assertContains('orderBy(id,asc)', FakeCapsule::$calls);
+        $this->assertContains('take(200)', FakeCapsule::$calls);
+    }
+
+    public function test_clean_also_clears_codes_but_returns_only_the_token_count(): void
+    {
+        FakeCapsule::withRows('mod_nt_mcp_oauth_tokens', [['id' => 1, 'expires_at' => 999]]);
+        FakeCapsule::withRows('mod_nt_mcp_oauth_codes', [
+            ['id' => 1, 'expires_at' => 999],
+            ['id' => 2, 'expires_at' => 998],
+            ['id' => 3, 'expires_at' => 1001],
+        ]);
+
+        $this->assertSame(1, (new ExpiredOAuthTokenCleaner())->clean(1000));
+        $this->assertSame([3], array_map(
+            static fn(object $row): int => (int) $row->id,
+            FakeCapsule::$rows['mod_nt_mcp_oauth_codes']
+        ));
+    }
 }
