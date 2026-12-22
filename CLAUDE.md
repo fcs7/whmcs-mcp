@@ -154,7 +154,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "http
   recebe `taskid`, mas `EndTaskTimer` exige a chave `timerid` para o MESMO ID da
   tarefa. A interface MCP mantém `taskid` e traduz apenas a chamada de término.
 - **Addon access control** — cada addon precisa permissão explícita por role group (Setup > Addon Modules > Configure > Access Control)
-- **Deploy** — via `lftp` com `set ssl:verify-certificate no` (SSH indisponível no Plesk)
+- **Deploy** — via `lftp` em `vangogh.ntweb.com.br`, com `set ssl:verify-certificate yes` e a senha do netrc (sempre `-u <user>`). SSH por chave também existe e exige VPN
 - **Não commitar debug logs** — nunca usar `@file_put_contents('/tmp/...')` em código; usar logging estruturado
 - **CRM dependency** — `capabilities.crm` mede a disponibilidade das leituras do schema real mgCRM2 (`available|unavailable|unknown`). Falha CRM não afeta o restante do conector
 - **mcp.php** requer `__DIR__ . '/../../../init.php'` (3 níveis até raiz WHMCS)
