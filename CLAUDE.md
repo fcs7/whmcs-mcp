@@ -11,13 +11,11 @@ composer install --ignore-platform-req=ext-iconv   # OBRIGATÓRIO em worktree no
 ./vendor/bin/phpunit --testdox                    # tests
 composer audit                                    # check dependency CVEs
 rg -o "name: '[a-z_0-9]+'" src/Tools/*.php | wc -l  # 94 tools total (rg -o '#\[McpTool' conta mais: descontar os comentários "sem #[McpTool]" de QuoteTools.php e ChipTools.php)
-# Deploy manual via FTP (from modules/addons/nt_mcp/). A credencial DEV compartilhada
-# fica fora do git no repo do tema 2026; nunca pedir a senha novamente nem copiá-la
-# para este repositório.
-source /home/fcs/Documents/ntweb/whmcs-tema-2026/whmcs-theme/.env.deploy
-lftp -u "desenvnt5442,$FTP_PASS" -e "set ssl:verify-certificate ${FTP_SSL_VERIFY_CERTIFICATE:-yes}; set ftp:ssl-force ${FTP_SSL_FORCE:-yes}; set ftp:ssl-protect-data ${FTP_SSL_FORCE:-yes}; mirror -R --only-newer --exclude .git/ --exclude vendor/ --exclude tests/ --exclude data/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
+# Deploy manual via FTPS (from modules/addons/nt_mcp/). A senha vem do netrc do HOME,
+# por isso `-u desenvnt5442` sem senha; nunca passá-la na linha de comando.
+lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror -R --only-newer --exclude .git/ --exclude vendor/ --exclude tests/ --exclude data/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
 # Deploy com vendor/ (troca de lib SDK — sem --exclude vendor/)
-lftp -u "desenvnt5442,$FTP_PASS" -e "set ssl:verify-certificate ${FTP_SSL_VERIFY_CERTIFICATE:-yes}; set ftp:ssl-force ${FTP_SSL_FORCE:-yes}; set ftp:ssl-protect-data ${FTP_SSL_FORCE:-yes}; mirror -R --only-newer --exclude .git/ --exclude tests/ --exclude data/ --exclude vendor/bin/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
+lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror -R --only-newer --exclude .git/ --exclude tests/ --exclude data/ --exclude vendor/bin/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
 # Testes de subprocesso (McpEndpointHttpTest, DiagnosticBoundaryTest) falham no PHP 8.5 local — rodar em container:
 # `-u 1000:1000` e `zend.exception_ignore_args=1` são OBRIGATÓRIOS: como root o chmod 0000 do
 # SecureFileSessionStoreTest não bloqueia a escrita, e sem php.ini os args entram no stack trace,
@@ -25,9 +23,8 @@ lftp -u "desenvnt5442,$FTP_PASS" -e "set ssl:verify-certificate ${FTP_SSL_VERIFY
 docker run --rm -v "$PWD:/app" -w /app -u 1000:1000 php:8.3-cli-bookworm php -d zend.exception_ignore_args=1 vendor/bin/phpunit
 # Lint na versão do desenv (8.1) — a suite roda em 8.3 e o php local é 8.5; nenhum pega sintaxe 8.2+
 docker run --rm -v "$PWD:/app" -w /app php:8.1-cli-bookworm sh -c 'find src -name "*.php" -exec php -l {} \;' | grep -v "^No syntax errors"
-# Verify desenv: download deployed tools and count MCP attributes (usa o mesmo
-# $FTP_PASS carregado acima)
-lftp -u "desenvnt5442,$FTP_PASS" -e "set ssl:verify-certificate ${FTP_SSL_VERIFY_CERTIFICATE:-yes}; set ftp:ssl-force ${FTP_SSL_FORCE:-yes}; set ftp:ssl-protect-data ${FTP_SSL_FORCE:-yes}; mirror /httpdocs/modules/addons/nt_mcp/src/Tools/ /tmp/nt_mcp_desenv_check/src/Tools/; bye" vangogh.ntweb.com.br && test -f /tmp/nt_mcp_desenv_check/src/Tools/CrmTools.php && rg -o '#\[McpTool' /tmp/nt_mcp_desenv_check/src/Tools/*.php | wc -l
+# Verify desenv: download deployed tools and count MCP attributes
+lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror /httpdocs/modules/addons/nt_mcp/src/Tools/ /tmp/nt_mcp_desenv_check/src/Tools/; bye" vangogh.ntweb.com.br && test -f /tmp/nt_mcp_desenv_check/src/Tools/CrmTools.php && rg -o '#\[McpTool' /tmp/nt_mcp_desenv_check/src/Tools/*.php | wc -l
 # Testar tools ao vivo via MCP Inspector CLI (precisa Bearer token do dashboard admin nt_mcp).
 # URL termina em .php (não /mcp) => --transport é obrigatório; com --transport, usar --server-url (não posicional).
 npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "https://<host>/modules/addons/nt_mcp/mcp.php" \
@@ -154,7 +151,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "http
   recebe `taskid`, mas `EndTaskTimer` exige a chave `timerid` para o MESMO ID da
   tarefa. A interface MCP mantém `taskid` e traduz apenas a chamada de término.
 - **Addon access control** — cada addon precisa permissão explícita por role group (Setup > Addon Modules > Configure > Access Control)
-- **Deploy** — via `lftp` com `set ssl:verify-certificate no` (SSH indisponível no Plesk)
+- **Deploy** — via `lftp` em `vangogh.ntweb.com.br`, com `set ssl:verify-certificate yes` e a senha do netrc (sempre `-u <user>`). SSH por chave também existe e exige VPN
 - **Não commitar debug logs** — nunca usar `@file_put_contents('/tmp/...')` em código; usar logging estruturado
 - **CRM dependency** — `capabilities.crm` mede a disponibilidade das leituras do schema real mgCRM2 (`available|unavailable|unknown`). Falha CRM não afeta o restante do conector
 - **mcp.php** requer `__DIR__ . '/../../../init.php'` (3 níveis até raiz WHMCS)
