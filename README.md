@@ -684,7 +684,20 @@ legados não são publicados.
 - `vendor/` ausente: execute `composer install`
 - `init.php` nao encontrado: confirme estrutura de 3 niveis (`nt_mcp/ → addons/ → modules/ → httpdocs/init.php`)
 
-## Deploy Rapido (Resumo)
+## Atualizar uma instalacao existente
+
+```bash
+bash scripts/deploy-prod.sh                  # ensaio, sem conexao
+bash scripts/deploy-prod.sh --check-remote   # le o servidor e mostra o que mudaria
+bash scripts/deploy-prod.sh --apply          # publica: exige a main do GitHub e digitar PROD
+```
+
+Guarda o que esta no ar antes de enviar, envia so o que mudou, nunca apaga nada, confere o que subiu
+e imprime o comando para voltar. Backup e log ficam em `~/.local/state/ntweb/deploy/nt_mcp/`, fora do
+repositorio. Antes do primeiro uso,
+copie `scripts/deploy.servidores.exemplo.sh` para `~/.config/ntweb/deploy-servidores.sh` e preencha.
+
+## Primeira Instalacao (Resumo)
 
 ```bash
 # 1. Instalar dependencias localmente
