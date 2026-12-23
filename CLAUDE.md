@@ -11,11 +11,10 @@ composer install --ignore-platform-req=ext-iconv   # OBRIGATÓRIO em worktree no
 ./vendor/bin/phpunit --testdox                    # tests
 composer audit                                    # check dependency CVEs
 rg -o "name: '[a-z_0-9]+'" src/Tools/*.php | wc -l  # 94 tools total (rg -o '#\[McpTool' conta mais: descontar os comentários "sem #[McpTool]" de QuoteTools.php e ChipTools.php)
-# Deploy manual via FTPS (from modules/addons/nt_mcp/). A senha vem do netrc do HOME,
-# por isso `-u desenvnt5442` sem senha; nunca passá-la na linha de comando.
-lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror -R --only-newer --exclude .git/ --exclude vendor/ --exclude tests/ --exclude data/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
-# Deploy com vendor/ (troca de lib SDK — sem --exclude vendor/)
-lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror -R --only-newer --exclude .git/ --exclude tests/ --exclude data/ --exclude vendor/bin/ --exclude .phpunit.cache/ --exclude .omc/ --exclude .full-review/ --exclude .security-hardening/ --exclude .security-hardening-archive-20260329/ . /httpdocs/modules/addons/nt_mcp/; bye" vangogh.ntweb.com.br
+# Deploy, da raiz do repositório. Sem opção é ensaio sem conexão; --apply publica.
+bash scripts/deploy-dev.sh  [--check-remote | --apply]
+bash scripts/deploy-prod.sh [--check-remote | --apply]   # exige a main do GitHub e digitar PROD
+bash scripts/tests/test-deploy.sh                        # testes do deploy, sem rede
 # Testes de subprocesso (McpEndpointHttpTest, DiagnosticBoundaryTest) falham no PHP 8.5 local — rodar em container:
 # `-u 1000:1000` e `zend.exception_ignore_args=1` são OBRIGATÓRIOS: como root o chmod 0000 do
 # SecureFileSessionStoreTest não bloqueia a escrita, e sem php.ini os args entram no stack trace,
@@ -23,8 +22,6 @@ lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; 
 docker run --rm -v "$PWD:/app" -w /app -u 1000:1000 php:8.3-cli-bookworm php -d zend.exception_ignore_args=1 vendor/bin/phpunit
 # Lint na versão do desenv (8.1) — a suite roda em 8.3 e o php local é 8.5; nenhum pega sintaxe 8.2+
 docker run --rm -v "$PWD:/app" -w /app php:8.1-cli-bookworm sh -c 'find src -name "*.php" -exec php -l {} \;' | grep -v "^No syntax errors"
-# Verify desenv: download deployed tools and count MCP attributes
-lftp -u desenvnt5442 -e "set ssl:verify-certificate yes; set ftp:ssl-force yes; set ftp:ssl-protect-data yes; mirror /httpdocs/modules/addons/nt_mcp/src/Tools/ /tmp/nt_mcp_desenv_check/src/Tools/; bye" vangogh.ntweb.com.br && test -f /tmp/nt_mcp_desenv_check/src/Tools/CrmTools.php && rg -o '#\[McpTool' /tmp/nt_mcp_desenv_check/src/Tools/*.php | wc -l
 # Testar tools ao vivo via MCP Inspector CLI (precisa Bearer token do dashboard admin nt_mcp).
 # URL termina em .php (não /mcp) => --transport é obrigatório; com --transport, usar --server-url (não posicional).
 npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "https://<host>/modules/addons/nt_mcp/mcp.php" \
@@ -151,7 +148,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "http
   recebe `taskid`, mas `EndTaskTimer` exige a chave `timerid` para o MESMO ID da
   tarefa. A interface MCP mantém `taskid` e traduz apenas a chamada de término.
 - **Addon access control** — cada addon precisa permissão explícita por role group (Setup > Addon Modules > Configure > Access Control)
-- **Deploy** — via `lftp` em `vangogh.ntweb.com.br`, com `set ssl:verify-certificate yes` e a senha do netrc (sempre `-u <user>`). SSH por chave também existe e exige VPN
+- **Deploy** — só por `scripts/deploy-dev.sh` e `scripts/deploy-prod.sh`, nunca à mão. O pacote sai do commit (com `vendor/` sem dev), o servidor é baixado antes como backup (em `~/.local/state/ntweb/deploy/nt_mcp/`), sobe só o que difere por sha256 e nada é apagado. `BUILD.json` no servidor diz qual commit está no ar. O que é deste repositório fica em `scripts/deploy.conf.sh`; `scripts/lib/deploy-addon.sh` é genérico
 - **Não commitar debug logs** — nunca usar `@file_put_contents('/tmp/...')` em código; usar logging estruturado
 - **CRM dependency** — `capabilities.crm` mede a disponibilidade das leituras do schema real mgCRM2 (`available|unavailable|unknown`). Falha CRM não afeta o restante do conector
 - **mcp.php** requer `__DIR__ . '/../../../init.php'` (3 níveis até raiz WHMCS)
@@ -159,18 +156,16 @@ npx -y @modelcontextprotocol/inspector --cli --transport http --server-url "http
 - **Bearer Token** armazenado em tblconfiguration, gerado na ativação do addon
 - **Nunca criar debug/token files no servidor** — `debug-log.php` e `mcp-make-token.php` são backdoors; usar WHMCS Activity Log
 - **Sempre comparar git vs prod** antes e depois de deploy — servidor pode ter arquivos extras ou versões antigas
-- **Credencial FTP DEV compartilhada** — fonte de verdade: `/home/fcs/Documents/ntweb/whmcs-tema-2026/whmcs-theme/.env.deploy` (arquivo local 0600, fora do git). Carregar com `source` antes do `lftp`; nunca pedir a senha ao usuário nem gravá-la neste repositório. O host operacional é `vangogh.ntweb.com.br` (= 191.7.26.232; usar o hostname — o certificado FTPS é desse nome e a verificação TLS falha no IP) e o usuário é `desenvnt5442`
+- **Servidores de deploy** — host, usuário e site ficam em `~/.config/ntweb/deploy-servidores.sh` (modelo em `scripts/deploy.servidores.exemplo.sh`); a senha, só no cliente FTP da máquina. Este repositório é público: não versionar nada disso, nem pedir a senha ou passá-la na linha de comando
 - **`mcp/sdk` pinado em 0.8.1** (pre-1.0) — a 0.8.0 introduziu o transporte dual-era; qualquer upgrade continua exigindo branch dedicada e bateria legado+moderno
 - **`php-http/discovery` é plugin composer** — `allow-plugins` já no composer.json; sem isso, `composer install` falha
-- **Deploy com troca de lib PRECISA incluir `vendor/`** — o comando padrão exclui vendor; usar comando "deploy com vendor/" listado em Commands
-- **`data/sessions/`, `data/cache/`, `data/session-locks/` e `data/translation-backups/` devem ser excluídos do deploy e são 0700** — sessões dinâmicas + cache de discovery + locks + backups de tradução; excluir sempre (o comando padrão já exclui `data/`)
+- **`data/sessions/`, `data/cache/`, `data/session-locks/` e `data/translation-backups/` devem ser excluídos do deploy e são 0700** — sessões dinâmicas + cache de discovery + locks + backups de tradução; o script nunca lê nem envia `data/`
 - **`nt_mcp_upgrade()` apaga `mcp_elements.json`** — quando há mudança de schema (tools/prompts novos), isso força rediscovery. Também limpa legacy `mcp_state.json` e reprovisiona `data/{cache,sessions,session-locks,translation-backups}` 0700. Sessões NÃO são afetadas (arquivos próprios). `nt_mcp_config()['version']` referencia `McpSdkAdapter::SERVER_VERSION` (atual `2.8.0`) — subir a constante é o que dispara o upgrade no WHMCS. **A chave do cache NÃO é derivada do conteúdo/mtime dos arquivos de tools** — é `md5(basePath+directories+excludeDirs)`, sempre igual. Deploy que adiciona/remove tool SEM bumpar `SERVER_VERSION` continua servindo a contagem antiga até `data/cache/mcp_elements.json` ser apagado manualmente (via lftp `rm`) ou a versão subir. Desde 2.1.0, ativação e upgrade chamam `nt_mcp_warm_element_cache()` (→ `McpSdkAdapter::warmElementCache()`, builder com `setLazyLoading(false)`): o cache é regravado ali, fora do caminho de request — antes o PRIMEIRO request pagava o discovery inteiro SEGURANDO o `SessionLock`, o que aparecia no cliente como `DeadlineExceeded`.
 - **Versões de protocolo**: SDK 0.8.x mantém o handshake legado com `2025-11-25` e sessão obrigatória após `initialize`; a era moderna é pinada em `2026-07-28`, usa headers `MCP-Method`/`MCP-Name` e é stateless (`server/discover`, `tools/list`, `tools/call` sem initialize). Header/body incompatíveis falham fechados
 - **Audit fix IDs** — comentários `// SECURITY FIX (Fn)`/`(M-02)` referenciam findings da auditoria de production readiness; não remover. Com a migração pro SDK, os fixes F5 (lock_open_failed) e F6 (resposta vazia → -32603) do Server.php antigo ficaram obsoletos: não há mais lock global e o SDK responde sempre. M-02 (1 MB) continua em Server.php + `maxBodyBytes`
 - **Pending audit findings** — F-05, F-10, F-12 resolvidos. Resolvidos no refactor: F-07 (RateLimiter), F-11 (TokenHandler). Mitigados: F-06 (IpAllowlist), F-14 (SystemUrl — intencional)
 - **Semgrep PHP parser** — não suporta constructor promotion com `readonly` (PHP 8.2); RateLimiter gera PartialParsing warning, findings nesse arquivo podem ser incompletos
 - **Débito deferido conscientemente** — split do IpResolver (322L) NÃO feito (recém-unificado no WO-TP e testado; risco > ganho); o `LoggerInterface` anônimo (McpSdkAdapter::compatLogger) é workaround de compat psr/log v1/v3 mantido de propósito. Constructor injection dos seams do BearerAuth adicionado, setters mantidos como back-compat
-- **Excluir do deploy**: `.full-review/`, `.security-hardening*/`, `.phpunit.cache/`, `data/` (runtime state)
 - **property_exists() guard** — colunas novas (`admin_user`, `approved_by`, `last_used_at`) podem não existir em DBs pré-migration; usar `property_exists($row, 'col')` antes de acessar
 - **`deploy/htaccess-well-known.conf`** — regras RewriteRule a inserir no `.htaccess` da raiz WHMCS (antes das regras WHMCS existentes) para que Claude.ai auto-descubra o OAuth 2.1 via RFC 8414 (`/.well-known/oauth-authorization-server`); sem esse passo, Custom Connector do Claude.ai não consegue descobrir os endpoints
 - **Trusted proxy unificado (WO-TP)** — `IpResolver` reusa o IP resolvido pelo WHMCS (`\App::getClientIp()`) e mescla a lista nativa `TrustedProxyIps` (aba Security) ∪ `nt_mcp_trusted_proxies`. Consequências: (i) proxies da lista NATIVA também autorizam `X-Forwarded-Proto` e `NT_MCP_ALLOW_HTTP` no `TlsEnforcer` — liste só proxies próprios na aba Security; (ii) o caminho nativo honra o "Proxy IP Header" (ex.: CF-Connecting-IP), mas o fallback só lê `X-Forwarded-For`; (iii) se a chave nativa não for `TrustedProxyIps` na versão instalada, a unificação vira no-op — observável pelo error_log "X-Forwarded-For present but no trusted proxies configured". `nt_mcp_trusted_proxies` é agora opcional/aditivo
